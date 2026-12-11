@@ -6,6 +6,23 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [2.1.7] - 2026-12-11
+
+### Development
+
+- Dependencies updated. The runtime requirements are unchanged; for development, PHPStan 2.4.0,
+  phpstan-deprecation-rules 2.0.7, phpstan-phpunit 2.1.11, phpstan-strict-rules 2.1.3,
+  Rector 2.9.4, ECS 13.3.25 and extension-installer 1.4.4.
+- Rector skips `DoctrineQueryBuilderSortDirectionRector`: the `\SortDirection` enum it writes
+  comes from `symfony/polyfill-php86`, which only doctrine/orm 3.7+ requires, and Bolt allows
+  doctrine/orm ^3.5. The sort directions stay strings.
+- Asset build tools updated: Babel 8.1.5, Sass 1.109 and webpack-cli 7.3.3. The built files in
+  `public/build/` are byte-identical to 2.1.6.
+- Composer 2.11 no longer installs bolt/core 6.1.10 for development: the api-platform/core
+  versions it allows have security advisories, and the fix (4.4.11) needs Symfony 7.4.
+  `config.policy` lets the development install use them until bolt/core allows the fix;
+  `composer audit` still reports them. Sites that install the extension are not affected.
+
 ## [2.1.6] - 2026-11-23
 
 ### Development
