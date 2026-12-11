@@ -64,6 +64,17 @@
             "drupol/composer-packages": false,
             "phpstan/extension-installer": true,
             "symfony/runtime": true
+        },
+        "policy": {
+            "advisories": {
+                "ignore": {
+                    "api-platform/core": {
+                        "constraint": "<4.4.11",
+                        "on-audit": false,
+                        "reason": "Development only, through bolt/core: bolt/core 6.1.10 requires symfony/validator ^6.4, and api-platform/core 4.4.11, the first fixed version, requires ^7.4. Remove once bolt/core allows it. composer audit still reports it."
+                    }
+                }
+            }
         }
     },
 
