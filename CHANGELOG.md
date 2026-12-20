@@ -6,6 +6,23 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [2.1.8] - 2026-12-20
+
+### Changed
+
+- Requires Twig 3.32 or newer (was 3.30). This rules out the Twig versions with the sandbox and
+  autoescaping vulnerabilities fixed in 3.31.0 and 3.31.1. If your site has an older Twig,
+  update with `-W` (`composer update tomvondracek/bolt-discussion -W`), otherwise Composer keeps the extension at its current
+  version.
+- `public/build/discussion.js` is rebuilt with core-js 3.52, whose newer `URL` and
+  `URLSearchParams` polyfills fix parsing bugs in older browsers. The widget's source and styles
+  are unchanged.
+
+### Development
+
+- Development dependencies updated: Rector 2.9.7 and ECS 13.3.27.
+- Asset build tools updated: Babel 8.1.9, webpack 5.114.1 and sass-loader 17.2.
+
 ## [2.1.7] - 2026-12-11
 
 ### Development
