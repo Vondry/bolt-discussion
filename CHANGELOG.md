@@ -6,6 +6,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Development
+
+- Removed the `config.policy` exception for api-platform/core: the security fixes are now also in
+  4.3.23, which bolt/core 6.1 allows, so the development install no longer needs it.
+
 ## [2.1.8] - 2026-12-20
 
 ### Changed
