@@ -6,6 +6,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [2.1.9] - 2026-12-20
+
 ### Development
 
 - Removed the `config.policy` exception for api-platform/core: the security fixes are now also in
