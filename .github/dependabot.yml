@@ -26,7 +26,8 @@ updates:
       # mix it with an older FrameworkBundle. Revisit when Bolt moves to a new Symfony major.
       - dependency-name: symfony/*
         update-types: [ 'version-update:semver-major' ]
-      # PHPUnit 11 covers every supported PHP version; a range across majors only splits CI.
+      # PHPUnit 11 runs on PHP 8.2, PHPUnit 12 on PHP 8.3 and newer. PHPUnit 13 deprecates
+      # methods the tests need on 11 and 12: revisit when PHP 8.2 and 8.3 are dropped.
       - dependency-name: phpunit/phpunit
         update-types: [ 'version-update:semver-major' ]
     commit-message:

@@ -10,6 +10,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - Removed the `config.policy` exception for api-platform/core: the security fixes are now also in
   4.3.23, which bolt/core 6.1 allows, so the development install no longer needs it.
+- PHPUnit 12 is allowed next to PHPUnit 11: Composer installs 12 on PHP 8.3 and newer, and 11 on
+  PHP 8.2.
 
 ## [2.1.8] - 2026-12-20
 
