@@ -6,26 +6,57 @@ namespace Bolt\Discussion\Service;
 
 use Bolt\Discussion\Extension;
 use Bolt\Extension\ExtensionRegistry;
+use Psr\Log\LoggerInterface;
+use Psr\Log\NullLogger;
+use Symfony\Contracts\Service\ResetInterface;
 
 /**
  * Typed accessor over the extension's config (config/extensions/bolt-discussion.yaml),
  * with sane fallbacks so services never have to deal with missing keys.
  */
-class DiscussionConfig
+class DiscussionConfig implements ResetInterface
 {
     private const DEFAULT_PAGE_SIZE = 10;
+
+    /**
+     * In milliseconds. Every poll is a full request to Bolt, from every open page.
+     */
+    private const MIN_POLL_INTERVAL = 2000;
 
     /** @var array<string, mixed>|null */
     private ?array $config = null;
 
     public function __construct(
-        private readonly ExtensionRegistry $registry
+        private readonly ExtensionRegistry $registry,
+        private readonly LoggerInterface $logger = new NullLogger(),
     ) {
     }
 
+    /**
+     * Reads the configuration again for the next request of a long-running process.
+     */
+    public function reset(): void
+    {
+        $this->config = null;
+    }
+
+    /**
+     * `auto` or `queue`. Any other value counts as `queue`: a typing error must not publish
+     * what somebody wanted to check first.
+     */
     public function moderation(): string
     {
-        return $this->string('moderation', 'auto');
+        $value = $this->string('moderation', 'auto');
+        $moderation = mb_strtolower(mb_trim($value));
+        if (! in_array($moderation, ['auto', 'queue'], true)) {
+            $this->logger->warning('bolt-discussion: `moderation` must be "auto" or "queue", not "{value}"; comments wait for approval.', [
+                'value' => $value,
+            ]);
+
+            return 'queue';
+        }
+
+        return $moderation;
     }
 
     public function isQueueModeration(): bool
@@ -33,9 +64,22 @@ class DiscussionConfig
         return $this->moderation() === 'queue';
     }
 
+    /**
+     * Whether the API answers only for references that a template has printed.
+     */
+    public function requireSignedReference(): bool
+    {
+        return (bool) $this->get('require_signed_reference', true);
+    }
+
+    /**
+     * In milliseconds; 0 = no polling.
+     */
     public function pollInterval(): int
     {
-        return $this->int('poll_interval', 10000);
+        $interval = $this->int('poll_interval', 10000);
+
+        return $interval <= 0 ? 0 : max($interval, self::MIN_POLL_INTERVAL);
     }
 
     public function pageSize(): int

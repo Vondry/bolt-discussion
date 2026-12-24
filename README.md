@@ -11,11 +11,11 @@ A pluggable, themeable discussion / comments module for **Bolt CMS 6**.
   `reference`, so you can place many independent discussions anywhere
 - Fully themeable per project via `--bd-*` CSS custom properties
 - Honeypot + optional spam regex + IP rate-limiting; `auto` or `queue` moderation
+- Reading a page sets no cookie and starts no session, so pages can be cached
 
 ## Requirements
 
 - Bolt CMS `^6.0`, PHP `>=8.2`
-- Node `>=22.18` (to build the frontend assets with Symfony Encore)
 
 ## Installation
 
@@ -25,14 +25,9 @@ A pluggable, themeable discussion / comments module for **Bolt CMS 6**.
    composer require tomvondracek/bolt-discussion
    ```
 
-2. **Build the frontend assets** (shipped source builds to `public/build/`):
+   The built CSS and JavaScript are part of the package.
 
-   ```bash
-   cd vendor/tomvondracek/bolt-discussion
-   npm install && npm run build
-   ```
-
-3. **Copy routes/services and create the tables:**
+2. **Copy routes/services and create the tables:**
 
    ```bash
    bin/console extensions:configure
@@ -50,20 +45,31 @@ A pluggable, themeable discussion / comments module for **Bolt CMS 6**.
 
 When updating to a new version, re-run `doctrine:migrations:diff` / `migrate`
 in your project so any entity changes are migrated into your database. See
-[`CHANGELOG.md`](CHANGELOG.md) for per-version upgrade notes (e.g. the `ip_hash`
-column added in 2.0.0).
+[`CHANGELOG.md`](CHANGELOG.md) for per-version upgrade notes.
 
 ## Usage
 
-Place a discussion anywhere in a frontend template. The `reference` is any string
-that scopes an independent thread:
+Place a discussion anywhere in a frontend template. The `reference` identifies an
+independent thread. It has 1 to 191 characters: letters without accents, digits, and
+`_ . : -`. Use a record's id or slug, not its title. References should differ in more than
+upper and lower case, because some databases treat `Demo` and `demo` as the same.
 
 ```twig
 {{ discussion('record-' ~ record.id, { title: 'Comments' }) }}
 
 {# show a count somewhere else #}
 {{ discussion_count('record-' ~ record.id) }} comments
+
+{# readable, but closed for new comments #}
+{{ discussion('record-' ~ record.id, { closed: true }) }}
 ```
+
+With an invalid reference, both functions throw an exception while `kernel.debug` is on; in
+production they log an error and print nothing (or `0`).
+
+The public API answers only for discussions that a template prints: the page holds a signed URL.
+A signature does not expire, so somebody who has opened a discussion can still write to it with
+their own requests after it was closed or taken off the page. To stop that, change the reference.
 
 ### Per-instance copy
 
@@ -89,6 +95,7 @@ translated default, and you translate it yourself — pass a literal, or your ow
 | `commentPlaceholder` | The comment box placeholder       |
 | `replyPlaceholder`   | The reply box placeholder         |
 | `submitLabel`        | The post-comment button label     |
+| `closed`             | `true` hides the forms and refuses new comments |
 
 The extension injects its CSS/JS only on pages that actually contain a mount.
 The initial comment page and composer are rendered during the PHP request, so
@@ -101,18 +108,22 @@ Edit `config/extensions/bolt-discussion.yaml` (created on first run):
 
 | Key                  | Default                       | Description                                            |
 |----------------------|-------------------------------|--------------------------------------------------------|
-| `moderation`         | `auto`                        | `auto` publishes immediately; `queue` holds anonymous comments as *pending* (logged-in users always auto-publish) |
-| `poll_interval`      | `10000`                       | Polling interval in ms; `0` disables polling           |
-| `page_size`          | `10`                          | Root comments per page (newest first); "Load more" reveals older ones. Clamped to 1..100 |
+| `moderation`         | `auto`                        | `auto` publishes immediately; `queue` holds anonymous comments as *pending* (logged-in users always auto-publish). Any other value counts as `queue` and is logged |
+| `poll_interval`      | `10000`                       | Polling interval in ms, at least `2000`; `0` disables polling. Polls pause in hidden tabs and get rarer while the server fails |
+| `page_size`          | `10`                          | Root comments per page (newest first); "Load more" reveals older ones. Clamped to 1..100. Of the replies, the first 20 per comment are loaded; "Show more replies" reveals the rest |
 | `reactions_enabled`  | `true`                        | Toggle reactions                                       |
 | `reactions`          | `['👍','❤️','😂','🎉','😮']`  | Allowed reaction emoji                                 |
 | `replies_enabled`    | `true`                        | Toggle one-level replies                               |
 | `max_length`         | `2000`                        | Max comment length                                     |
 | `require_name`       | `true`                        | Require a name from anonymous posters                  |
-| `spam_regex`         | `''`                          | If set, matching bodies are stored as spam             |
-| `rate_limit_seconds` | `10`                          | Min seconds between anonymous posts from one IP; `0` disables (logged-in users are never throttled) |
-| `reaction_rate_limit` | `20`                         | Max new reactions per IP per window; `0` disables (logged-in users are never throttled) |
+| `spam_regex`         | `''`                          | If set, comments whose name or text matches are stored as spam. While it is broken, comments wait for approval and a warning is logged |
+| `rate_limit_seconds` | `10`                          | Min seconds between anonymous posts from one IPv4 address or IPv6 /64 network; `0` disables (logged-in users are never throttled) |
+| `reaction_rate_limit` | `20`                         | Max reaction clicks (adding or removing) per address and window; `0` disables (logged-in users are never throttled) |
 | `reaction_rate_limit_seconds` | `60`                 | Length of the reaction rate-limit window, in seconds   |
+| `require_signed_reference` | `true`                  | The API answers only for discussions that a template prints. `false` accepts any valid reference, for your own clients of the API |
+
+A request above a limit gets status 429 with `Retry-After`. The limits are counted in Symfony's
+`cache.app` pool; with several servers, use a pool that they share.
 
 > **Behind a proxy or CDN?** The per-IP limits (`rate_limit_seconds`,
 > `reaction_rate_limit`) and reaction de-duplication only work if Symfony sees
@@ -176,24 +187,35 @@ colour-coded initial avatars, locale-aware relative timestamps
 collapsible reply threads with a connector line. Respects
 `prefers-reduced-motion` and ships visible keyboard focus.
 
-### Returning visitors
+### Returning visitors and stored data
 
-Anonymous visitors are remembered across visits without any login:
+Reading a discussion stores nothing in the browser. What visitors do is remembered without any
+login:
 
 - **Name** — the last name posted is stored in `localStorage` (`bolt-discussion:name`)
   and prefilled into the composer and reply forms, so people don't retype it.
 - **Reaction state** — whether you already reacted to a comment ("mine") is tracked
-  per visitor. The identity lives in a year-long `bd_visitor` cookie *and* a
-  `localStorage` id (`bolt-discussion:vid`) sent as an `X-BD-Visitor` header, so it
-  survives even if cookies are cleared. Anonymous ids are validated and namespaced,
-  so they can never impersonate a logged-in user's reactions.
+  per visitor. The first reaction sets a year-long `bd_visitor` cookie with a random id.
+  Anonymous ids are validated and namespaced, so they can never impersonate a logged-in
+  user's reactions.
+- **Session** — the first comment or reaction starts a PHP session for the CSRF token.
 
-All of this is per-browser and needs no personal data or account.
+The database holds the name and the text of a comment, and the random id of a reaction. IP
+addresses are not stored: the limits keep a hash in the cache for the length of their window.
+Deleting a comment removes it, its replies and its reactions from the database.
 
 ## Admin
 
 A **Discussion** entry appears in the Bolt admin sidebar (`/bolt/extension/discussion`),
 listing discussions grouped by reference with per-thread approve / delete / mark-spam.
+Comments that wait for approval are also listed together, the oldest first.
+
+Versions before 2.2 kept deleted comments and hashed IP addresses in the database. Remove them
+once with:
+
+```bash
+bin/console bolt-discussion:purge
+```
 
 ## Translations
 
@@ -219,9 +241,18 @@ vendor/bin/ecs check
 vendor/bin/phpstan analyse --memory-limit=1G
 vendor/bin/rector process --dry-run
 
-npm run test:js        # node --test, tests/js/
+npm run test:js        # node --test with jsdom, tests/js/
 npm run build          # assets/ → public/build/ (commit the result)
 ```
+
+The widget tests take over real markup from `tests/js/fixtures/`. After a change of
+`mount.html.twig`, write it again with
+`UPDATE_FIXTURES=1 vendor/bin/phpunit tests/Integration/ServerMarkupTest.php`.
+
+The tests use SQLite. CI runs `tests/Integration/EmojiTest.php` on MariaDB as well, where the
+default collation treats all emoji as equal. To do that locally, set `TEST_DATABASE_URL`, e.g.
+`pdo-mysql://root:root@127.0.0.1/test?serverVersion=10.11.0-MariaDB`. The test creates the
+extension's tables anew there, so use an empty database.
 
 To try it in a Bolt project from a local checkout:
 

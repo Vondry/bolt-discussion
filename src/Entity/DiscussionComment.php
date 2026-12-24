@@ -16,6 +16,7 @@ use Doctrine\ORM\Mapping as ORM;
 #[ORM\Entity(repositoryClass: DiscussionCommentRepository::class)]
 #[ORM\Table(name: 'bolt_discussion_comment')]
 #[ORM\Index(name: 'bd_comment_reference_idx', columns: ['reference'])]
+#[ORM\Index(name: 'bd_comment_changed_idx', columns: ['reference', 'updated_at'])]
 #[ORM\Index(name: 'bd_comment_created_idx', columns: ['created_at'])]
 #[ORM\HasLifecycleCallbacks]
 class DiscussionComment
@@ -46,7 +47,7 @@ class DiscussionComment
     #[ORM\Column(type: Types::STRING, length: 191)]
     private string $authorName;
 
-    /** Never serialized to the public API. */
+    /** Never written or read. The column goes in 3.0, because that needs a migration. */
     #[ORM\Column(type: Types::STRING, length: 191, nullable: true)]
     private ?string $authorEmail = null;
 
@@ -62,7 +63,7 @@ class DiscussionComment
     #[ORM\Column(name: 'updated_at', type: Types::DATETIME_IMMUTABLE)]
     private DateTimeImmutable $updatedAt;
 
-    /** Hashed IP of the poster, for rate-limiting / moderation. Never exposed. */
+    /** Not written since 2.2. The column goes in 3.0, because that needs a migration. */
     #[ORM\Column(name: 'ip_hash', type: Types::STRING, length: 64, nullable: true)]
     private ?string $ipHash = null;
 
@@ -79,6 +80,9 @@ class DiscussionComment
         $this->reactions = new ArrayCollection();
     }
 
+    /**
+     * Marks the comment as changed, so polls report it.
+     */
     #[ORM\PreUpdate]
     public function touch(): void
     {
@@ -151,11 +155,17 @@ class DiscussionComment
         return $this;
     }
 
+    /**
+     * @deprecated since 2.2, email addresses are not collected
+     */
     public function getAuthorEmail(): ?string
     {
         return $this->authorEmail;
     }
 
+    /**
+     * @deprecated since 2.2, email addresses are not collected
+     */
     public function setAuthorEmail(?string $authorEmail): self
     {
         $this->authorEmail = $authorEmail;
@@ -197,11 +207,17 @@ class DiscussionComment
         return $this->updatedAt;
     }
 
+    /**
+     * @deprecated since 2.2, IP hashes are not stored any more
+     */
     public function getIpHash(): ?string
     {
         return $this->ipHash;
     }
 
+    /**
+     * @deprecated since 2.2, IP hashes are not stored any more
+     */
     public function setIpHash(?string $ipHash): self
     {
         $this->ipHash = $ipHash;

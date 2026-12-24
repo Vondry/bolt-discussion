@@ -17,6 +17,9 @@
 'Something went wrong.': 'Coś poszło nie tak.'
 'Network error. Please try again.': 'Błąd sieci. Spróbuj ponownie.'
 'Delete this comment?': 'Usunąć ten komentarz?'
+'Show more replies': 'Pokaż więcej odpowiedzi'
+'New comments: %count%': 'Nowe komentarze: %count%'
+'Comments are closed.': 'Komentarze są zamknięte.'
 
 # Walidacja / błędy API
 'Invalid discussion reference.': 'Nieprawidłowa referencja dyskusji.'
@@ -37,6 +40,7 @@
 'Comment not available.': 'Komentarz niedostępny.'
 'Invalid polling cursor.': 'Nieprawidłowy kursor odpytywania.'
 'Invalid comment polling request.': 'Nieprawidłowe żądanie odświeżenia komentarzy.'
+'The site is under maintenance. Please try again later.': 'Trwają prace techniczne. Spróbuj ponownie później.'
 
 # Panel administracyjny
 'Discussion': 'Dyskusja'
@@ -53,6 +57,9 @@
 'reply': 'odpowiedź'
 'Approve': 'Zatwierdź'
 'Mark spam': 'Oznacz jako spam'
+'Not spam': 'To nie spam'
+'Pending comments': 'Komentarze oczekujące'
+'No comments are waiting for approval.': 'Żaden komentarz nie czeka na zatwierdzenie.'
 'Comment #%id% deleted.': 'Komentarz #%id% został usunięty.'
 'Comment #%id% approved.': 'Komentarz #%id% został zatwierdzony.'
 'Comment #%id% marked as spam.': 'Komentarz #%id% został oznaczony jako spam.'

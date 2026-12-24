@@ -38,7 +38,7 @@ class ExtensionTest extends TestCase
         $dir = '/var/www/config/extensions';
 
         $config = $this->createMock(Config::class);
-        $config->method('getPath')->with('extensions_config')->willReturn($dir);
+        $config->expects(self::atLeastOnce())->method('getPath')->with('extensions_config')->willReturn($dir);
 
         $extension = new Extension();
         $reflection = new ReflectionClass($extension);

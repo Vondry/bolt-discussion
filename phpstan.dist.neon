@@ -17,3 +17,15 @@ parameters:
         -
             identifier: property.unusedType
             path: src/Entity/DiscussionReaction.php
+        # Stand-ins for services of Bolt and Symfony, whose constructors need a whole project.
+        -
+            identifiers:
+                - constructor.missingParentCall
+                - class.extendsFinalByPhpDoc
+            path: tests/Support/*
+        # The parameter's type is Bolt's, without the types inside the array and the collection.
+        -
+            identifiers:
+                - missingType.generics
+                - missingType.iterableValue
+            path: tests/Support/TestBoltConfig.php

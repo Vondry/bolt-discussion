@@ -6,6 +6,96 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [2.2.0] - 2026-12-24
+
+### Upgrade notes
+
+- **Create and run a migration** (`bin/console doctrine:migrations:diff`, then `migrate`): there is
+  a new index for polling, and on MySQL and MariaDB the emoji column gets the collation
+  `utf8mb4_bin`.
+- If `cache:clear` fails with a `TypeError` in the `prod` environment, delete `var/cache/prod` and run
+  it again: the old compiled container doesn't fit the new classes.
+- **Clear page caches** (reverse proxy, CDN). The page now holds a signed API URL; with HTML from
+  before the update, posting and polling are refused until the page is loaded again.
+- The API answers only for discussions that a template prints. If you call it with your own code,
+  set `require_signed_reference: false`.
+- `bin/console bolt-discussion:purge` removes the deleted comments and hashed IP addresses that
+  older versions kept in the database.
+- A theme with its own copy of `bolt-discussion/mount.html.twig` keeps working. Compare it with the
+  shipped template for the labels, roles and the `closed` option. `csrfToken` is now empty for
+  anonymous visitors, and `replyCount` may be higher than the number of printed replies.
+
+### Security
+
+- A comment sent as a form post with text that is not valid UTF-8 is refused. On SQLite such a
+  comment was stored, and every page and API answer with it then failed with status 500. Comments
+  that are already stored no longer break the page.
+- The public API no longer serves or stores comments for invented or guessed references.
+- The limits per address can't be passed any more by parallel requests, by changing the address
+  within one IPv6 network, or by switching a reaction on and off. A refused request gets status 429
+  with `Retry-After` (was 422).
+- Deleting a comment removes it from the database, with its replies and reactions. Before, only its
+  status changed. IP addresses are not stored any more, not even as a hash.
+- A broken `spam_regex` or an unknown `moderation` value no longer publishes comments: they wait
+  for approval, and a warning is logged. `Queue` counts as `queue`. The regex also checks the name.
+- Reading a page sets no cookie. The visitor id comes with the first reaction, and the second id in
+  localStorage is gone.
+- The API answers with status 503 while Bolt's maintenance mode is on.
+- Requires Twig 3.32.1 or newer, which fixes CVE-2026-156285 to CVE-2026-156288. The extension
+  doesn't use the affected features. If your site has an older Twig, update with `-W`
+  (`composer update tomvondracek/bolt-discussion -W`), otherwise Composer keeps the extension at
+  its current version.
+
+### Added
+
+- `discussion(reference, { closed: true })` shows the comments without forms and refuses new ones.
+- Admin: all comments that wait for approval on one screen, pages for long lists, and "Not spam"
+  for comments that were marked as spam by mistake.
+- "Show more replies": a page loads the first 20 replies of each comment.
+- Setting `require_signed_reference` and the command `bolt-discussion:purge`.
+
+### Changed
+
+- Pages with a discussion start no session for anonymous visitors, so they can be cached.
+- Polls pause in hidden tabs, never overlap, and get rarer while the server fails.
+  `poll_interval` has a lower limit of 2000 ms.
+- `discussion.js` is 24 KB instead of 97 KB: the polyfills were for browsers that never run it.
+- The assets have a version in their URL and are cached for a year; other requests for them can be
+  answered with status 304.
+- Fewer database queries: the number no longer grows with the number of authors on a page.
+- The default colours have enough contrast for WCAG 2.1 AA. Fields have names for screen readers,
+  errors and new comments are announced, and the reaction picker works with the keyboard.
+- `discussion()` and `discussion_count()` throw an exception for a reference that the API can't
+  serve while `kernel.debug` is on. In production they log an error and print nothing; before,
+  the widget looked normal and every request of it failed.
+
+### Fixed
+
+- A reply that is being written, an open reaction picker and the keyboard focus survive polls and
+  reactions. Before, the reply was deleted without a message.
+- Different emoji are different reactions on MySQL and MariaDB with the collations
+  `utf8mb4_general_ci` and `utf8mb4_unicode_ci`. Reactions that were already mixed up can't be
+  repaired.
+- Comments that others posted just before your own appear without a reload, and so do comments
+  that are approved after newer ones.
+- With `moderation: queue`, authors keep seeing their own comment while it waits for approval.
+- `discussion_count()` and polls leave out replies whose comment was marked as spam.
+- Error messages of the API use the language of the page.
+- The visitor is forgotten between requests in worker mode (FrankenPHP, RoadRunner, Swoole).
+- The CSS and JavaScript are also added when a theme gives the root element more classes, and only
+  once when an inline script contains `</head>` or `</body>`.
+- Relative times from the first page view on, for locales such as `pt_BR` too. Initials, avatar
+  colours and the order of reactions no longer change after the first poll.
+- README: the installation has no build step; the released package contains the built files.
+
+### Development
+
+- The widget is a module of its own (`assets/discussion-widget.mjs`) with tests in jsdom. The PHP
+  integration tests run the real services on SQLite, and on MariaDB in CI.
+- CI fails when `public/build/` doesn't match `assets/`, and when PHPUnit reports notices.
+- `npm audit` is clean again: `overrides` raise four packages that only Encore's error output uses.
+- The columns `author_email` and `ip_hash` are unused; they will be removed in 3.0.
+
 ## [2.1.9] - 2026-12-20
 
 ### Development

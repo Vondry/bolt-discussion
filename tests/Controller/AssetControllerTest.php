@@ -5,14 +5,16 @@ declare(strict_types=1);
 namespace Bolt\Discussion\Tests\Controller;
 
 use Bolt\Discussion\Controller\AssetController;
+use Bolt\Discussion\Service\BuiltAssets;
 use PHPUnit\Framework\TestCase;
+use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
 
 class AssetControllerTest extends TestCase
 {
     public function testServesKnownAssetWithNoSniffHeader(): void
     {
-        $response = (new AssetController())->serve('discussion.js');
+        $response = (new AssetController(new BuiltAssets()))->serve('discussion.js', new Request());
 
         self::assertSame('application/javascript', $response->headers->get('Content-Type'));
         self::assertSame('nosniff', $response->headers->get('X-Content-Type-Options'));
@@ -22,7 +24,7 @@ class AssetControllerTest extends TestCase
     {
         $this->expectException(NotFoundHttpException::class);
 
-        (new AssetController())->serve('discussion.js.LICENSE.txt');
+        (new AssetController(new BuiltAssets()))->serve('discussion.js.LICENSE.txt', new Request());
     }
 
     public function testRejectsWhenBuildDirectoryIsMissing(): void
@@ -36,7 +38,7 @@ class AssetControllerTest extends TestCase
 
         try {
             $this->expectException(NotFoundHttpException::class);
-            (new AssetController())->serve('discussion.js');
+            (new AssetController(new BuiltAssets()))->serve('discussion.js', new Request());
         } finally {
             @rename($backup, $buildDir);
         }
@@ -63,7 +65,7 @@ class AssetControllerTest extends TestCase
 
         try {
             $this->expectException(NotFoundHttpException::class);
-            (new AssetController())->serve('discussion.css');
+            (new AssetController(new BuiltAssets()))->serve('discussion.css', new Request());
         } finally {
             @unlink($asset);
             @rename($backup, $asset);
@@ -85,7 +87,7 @@ class AssetControllerTest extends TestCase
 
         try {
             $this->expectException(NotFoundHttpException::class);
-            (new AssetController())->serve(basename($link));
+            (new AssetController(new BuiltAssets()))->serve(basename($link), new Request());
         } finally {
             @unlink($link);
             @unlink($target);

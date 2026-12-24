@@ -6,8 +6,12 @@ namespace Bolt\Discussion\Repository;
 
 use Bolt\Discussion\Entity\DiscussionComment;
 use Bolt\Discussion\Enum\CommentStatus;
+use Bolt\Discussion\PollCursor;
+use Bolt\Entity\User;
 use DateTimeImmutable;
 use Doctrine\Bundle\DoctrineBundle\Repository\ServiceEntityRepository;
+use Doctrine\DBAL\Types\Types;
+use Doctrine\ORM\QueryBuilder;
 use Doctrine\Persistence\ManagerRegistry;
 
 /**
@@ -30,16 +34,7 @@ class DiscussionCommentRepository extends ServiceEntityRepository
      */
     public function findThread(string $reference, ?int $sinceId = null, bool $includePending = false, int $limit = 100): array
     {
-        $statuses = [CommentStatus::Published];
-        if ($includePending) {
-            $statuses[] = CommentStatus::Pending;
-        }
-
-        $qb = $this->createQueryBuilder('c')
-            ->andWhere('c.reference = :reference')
-            ->andWhere('c.status IN (:statuses)')
-            ->setParameter('reference', $reference)
-            ->setParameter('statuses', $statuses)
+        $qb = $this->visible($reference, $includePending)
             ->orderBy('c.createdAt', 'ASC')
             ->addOrderBy('c.id', 'ASC')
             ->setMaxResults(max(1, min($limit, 100)));
@@ -48,10 +43,26 @@ class DiscussionCommentRepository extends ServiceEntityRepository
             $qb->andWhere('c.id > :sinceId')->setParameter('sinceId', $sinceId);
         }
 
-        /** @var list<DiscussionComment> $comments */
-        $comments = $qb->getQuery()->getResult();
+        return $this->comments($qb);
+    }
 
-        return $comments;
+    /**
+     * Visible comments that were added or changed after $cursor, in the order of the change:
+     * unlike an id, that also finds an older comment that has just been approved.
+     *
+     * @return DiscussionComment[]
+     */
+    public function findChanges(string $reference, PollCursor $cursor, bool $includePending, int $limit): array
+    {
+        return $this->comments(
+            $this->visible($reference, $includePending)
+                ->andWhere('c.updatedAt > :time OR (c.updatedAt = :time AND c.id > :id)')
+                ->setParameter('time', $cursor->time, Types::DATETIME_IMMUTABLE)
+                ->setParameter('id', $cursor->id)
+                ->orderBy('c.updatedAt', 'ASC')
+                ->addOrderBy('c.id', 'ASC')
+                ->setMaxResults($limit)
+        );
     }
 
     /**
@@ -76,10 +87,39 @@ class DiscussionCommentRepository extends ServiceEntityRepository
             $qb->andWhere('c.id < :beforeId')->setParameter('beforeId', $beforeId);
         }
 
-        /** @var list<DiscussionComment> $comments */
-        $comments = $qb->getQuery()->getResult();
+        return $this->comments($qb);
+    }
 
-        return $comments;
+    /**
+     * How many visible replies each of the given root comments has.
+     *
+     * @param int[] $rootIds
+     * @return array<int, int> by root id; roots without replies are left out
+     */
+    public function countReplies(array $rootIds, bool $includePending = false): array
+    {
+        if ($rootIds === []) {
+            return [];
+        }
+
+        /** @var list<array{root: int|string, total: int|string}> $rows */
+        $rows = $this->createQueryBuilder('c')
+            ->select('IDENTITY(c.parent) AS root')
+            ->addSelect('COUNT(c.id) AS total')
+            ->andWhere('c.parent IN (:rootIds)')
+            ->andWhere('c.status IN (:statuses)')
+            ->setParameter('rootIds', $rootIds)
+            ->setParameter('statuses', $this->visibleStatuses($includePending))
+            ->groupBy('root')
+            ->getQuery()
+            ->getResult();
+
+        $counts = [];
+        foreach ($rows as $row) {
+            $counts[(int) $row['root']] = (int) $row['total'];
+        }
+
+        return $counts;
     }
 
     /**
@@ -94,76 +134,90 @@ class DiscussionCommentRepository extends ServiceEntityRepository
             return [];
         }
 
-        /** @var list<DiscussionComment> $comments */
-        $comments = $this->createQueryBuilder('c')
-            ->andWhere('c.parent IN (:rootIds)')
-            ->andWhere('c.status IN (:statuses)')
-            ->setParameter('rootIds', $rootIds)
-            ->setParameter('statuses', $this->visibleStatuses($includePending))
-            ->orderBy('c.createdAt', 'ASC')
-            ->addOrderBy('c.id', 'ASC')
-            ->getQuery()
-            ->getResult();
-
-        return $comments;
+        return $this->comments(
+            $this->createQueryBuilder('c')
+                ->andWhere('c.parent IN (:rootIds)')
+                ->andWhere('c.status IN (:statuses)')
+                ->setParameter('rootIds', $rootIds)
+                ->setParameter('statuses', $this->visibleStatuses($includePending))
+                ->orderBy('c.id', 'ASC')
+        );
     }
 
     /**
-     * Visible comments in the requested discussion, restricted to a bounded
-     * set supplied by the polling client.
+     * Visible replies of one root comment that are newer than $afterId, oldest first.
      *
-     * @param int[] $ids
      * @return DiscussionComment[]
      */
-    public function findVisibleByIds(string $reference, array $ids, bool $includePending = false): array
+    public function findRepliesAfter(string $reference, int $rootId, int $afterId, int $limit, bool $includePending = false): array
+    {
+        return $this->comments(
+            $this->visible($reference, $includePending)
+                ->andWhere('c.parent = :rootId')
+                ->andWhere('c.id > :afterId')
+                ->setParameter('rootId', $rootId)
+                ->setParameter('afterId', $afterId)
+                ->orderBy('c.id', 'ASC')
+                ->setMaxResults($limit)
+        );
+    }
+
+    /**
+     * Which of the given comments are visible in the requested discussion. The set comes from
+     * the polling client and is bounded by the caller.
+     *
+     * @param int[] $ids
+     * @return list<int>
+     */
+    public function findVisibleIds(string $reference, array $ids, bool $includePending = false): array
     {
         if ($ids === []) {
             return [];
         }
 
-        /** @var list<DiscussionComment> $comments */
-        $comments = $this->createQueryBuilder('c')
-            ->andWhere('c.reference = :reference')
+        /** @var list<int|string> $visible */
+        $visible = $this->visible($reference, $includePending)
+            ->select('c.id')
             ->andWhere('c.id IN (:ids)')
-            ->andWhere('c.status IN (:statuses)')
-            ->setParameter('reference', $reference)
             ->setParameter('ids', $ids)
-            ->setParameter('statuses', $this->visibleStatuses($includePending))
+            ->orderBy('c.id', 'ASC')
             ->getQuery()
-            ->getResult();
+            ->getSingleColumnResult();
 
-        return $comments;
+        return array_map(intval(...), $visible);
     }
 
     /**
-     * @return CommentStatus[]
+     * The avatars of the given Bolt users. Loading the users themselves would take two queries
+     * each, because Doctrine also loads their login tokens.
+     *
+     * @param int[] $userIds
+     * @return array<int, string> by user id; users without an avatar are left out
      */
-    private function visibleStatuses(bool $includePending): array
+    public function findAvatars(array $userIds): array
     {
-        $statuses = [CommentStatus::Published];
-        if ($includePending) {
-            $statuses[] = CommentStatus::Pending;
+        if ($userIds === []) {
+            return [];
         }
 
-        return $statuses;
-    }
-
-    /**
-     * Whether a comment was posted from this hashed IP since the given time.
-     * Used for basic rate-limiting of anonymous posters.
-     */
-    public function hasRecentFromIp(string $ipHash, DateTimeImmutable $since): bool
-    {
-        $count = (int) $this->createQueryBuilder('c')
-            ->select('COUNT(c.id)')
-            ->andWhere('c.ipHash = :ipHash')
-            ->andWhere('c.createdAt >= :since')
-            ->setParameter('ipHash', $ipHash)
-            ->setParameter('since', $since)
+        /** @var list<array{id: int|string, avatar: string|null}> $rows */
+        $rows = $this->getEntityManager()
+            ->createQueryBuilder()
+            ->select('u.id', 'u.avatar')
+            ->from(User::class, 'u')
+            ->where('u.id IN (:ids)')
+            ->setParameter('ids', $userIds)
             ->getQuery()
-            ->getSingleScalarResult();
+            ->getArrayResult();
 
-        return $count > 0;
+        $avatars = [];
+        foreach ($rows as $row) {
+            if ($row['avatar'] !== null && $row['avatar'] !== '') {
+                $avatars[(int) $row['id']] = $row['avatar'];
+            }
+        }
+
+        return $avatars;
     }
 
     /**
@@ -179,22 +233,19 @@ class DiscussionCommentRepository extends ServiceEntityRepository
 
     public function countPublished(string $reference): int
     {
-        return (int) $this->createQueryBuilder('c')
+        return (int) $this->visible($reference, false)
             ->select('COUNT(c.id)')
-            ->andWhere('c.reference = :reference')
-            ->andWhere('c.status = :status')
-            ->setParameter('reference', $reference)
-            ->setParameter('status', CommentStatus::Published)
             ->getQuery()
             ->getSingleScalarResult();
     }
 
     /**
-     * Distinct discussion references with comment counts, for the admin overview.
+     * Distinct discussion references with comment counts, for the admin overview. The one with
+     * the latest comment comes first.
      *
      * @return array<int, array{reference: string, total: int, pending: int, last: DateTimeImmutable}>
      */
-    public function findReferencesOverview(): array
+    public function findReferencesOverview(int $offset = 0, ?int $limit = null): array
     {
         /** @var list<array{reference: string, total: int|string, pending: int|string|null, last: DateTimeImmutable|string}> $rows */
         $rows = $this->createQueryBuilder('c')
@@ -207,6 +258,9 @@ class DiscussionCommentRepository extends ServiceEntityRepository
             ->setParameter('deleted', CommentStatus::Deleted->value)
             ->groupBy('c.reference')
             ->orderBy('last', 'DESC')
+            ->addOrderBy('c.reference', 'ASC')
+            ->setFirstResult($offset)
+            ->setMaxResults($limit)
             ->getQuery()
             ->getResult();
 
@@ -220,23 +274,182 @@ class DiscussionCommentRepository extends ServiceEntityRepository
         ], $rows);
     }
 
+    public function countReferences(): int
+    {
+        return (int) $this->createQueryBuilder('c')
+            ->select('COUNT(DISTINCT c.reference)')
+            ->andWhere('c.status != :deleted')
+            ->setParameter('deleted', CommentStatus::Deleted)
+            ->getQuery()
+            ->getSingleScalarResult();
+    }
+
     /**
-     * All comments for a reference (any non-deleted status), newest first, for
-     * the admin thread view.
+     * What stands at the top level of the admin thread view (any non-deleted status), newest
+     * first: root comments, and replies that lost theirs.
      *
      * @return DiscussionComment[]
      */
-    public function findForAdmin(string $reference): array
+    public function findRootsForAdmin(string $reference, int $offset, int $limit): array
     {
-        /** @var list<DiscussionComment> $comments */
-        $comments = $this->createQueryBuilder('c')
+        return $this->comments(
+            $this->rootsForAdmin($reference)
+                ->orderBy('c.createdAt', 'DESC')
+                ->addOrderBy('c.id', 'DESC')
+                ->setFirstResult($offset)
+                ->setMaxResults($limit)
+        );
+    }
+
+    public function countRootsForAdmin(string $reference): int
+    {
+        return (int) $this->rootsForAdmin($reference)
+            ->select('COUNT(c.id)')
+            ->getQuery()
+            ->getSingleScalarResult();
+    }
+
+    /**
+     * The replies (any non-deleted status) of the given root comments, newest first.
+     *
+     * @param int[] $rootIds
+     * @return DiscussionComment[]
+     */
+    public function findRepliesForAdmin(array $rootIds): array
+    {
+        if ($rootIds === []) {
+            return [];
+        }
+
+        return $this->comments(
+            $this->createQueryBuilder('c')
+                ->andWhere('c.parent IN (:rootIds)')
+                ->andWhere('c.status != :deleted')
+                ->setParameter('rootIds', $rootIds)
+                ->setParameter('deleted', CommentStatus::Deleted)
+                ->orderBy('c.createdAt', 'DESC')
+                ->addOrderBy('c.id', 'DESC')
+        );
+    }
+
+    /**
+     * How many comments of any non-deleted status a discussion has.
+     */
+    public function countForAdmin(string $reference): int
+    {
+        return (int) $this->createQueryBuilder('c')
+            ->select('COUNT(c.id)')
             ->andWhere('c.reference = :reference')
             ->andWhere('c.status != :deleted')
             ->setParameter('reference', $reference)
             ->setParameter('deleted', CommentStatus::Deleted)
-            ->orderBy('c.createdAt', 'DESC')
             ->getQuery()
-            ->getResult();
+            ->getSingleScalarResult();
+    }
+
+    /**
+     * Comments of all discussions that wait for approval, the oldest first.
+     *
+     * @return DiscussionComment[]
+     */
+    public function findPending(int $offset, int $limit): array
+    {
+        return $this->comments(
+            $this->createQueryBuilder('c')
+                ->andWhere('c.status = :pending')
+                ->setParameter('pending', CommentStatus::Pending)
+                ->orderBy('c.createdAt', 'ASC')
+                ->addOrderBy('c.id', 'ASC')
+                ->setFirstResult($offset)
+                ->setMaxResults($limit)
+        );
+    }
+
+    public function countPending(): int
+    {
+        return $this->count(['status' => CommentStatus::Pending]);
+    }
+
+    /**
+     * Removes the rows of deleted comments, which versions before 2.2 kept.
+     *
+     * @return int how many
+     */
+    public function purgeDeleted(): int
+    {
+        $purge = fn (string $condition): mixed => $this->getEntityManager()
+            ->createQuery('DELETE FROM ' . DiscussionComment::class . ' c WHERE c.status = :deleted AND ' . $condition)
+            ->setParameter('deleted', CommentStatus::Deleted)
+            ->execute();
+
+        // Replies first, they point at their root.
+        $replies = $purge('c.parent IS NOT NULL');
+        $roots = $purge('c.parent IS NULL AND c.id NOT IN (SELECT IDENTITY(r.parent) FROM ' . DiscussionComment::class . ' r WHERE r.parent IS NOT NULL)');
+
+        return (is_int($replies) ? $replies : 0) + (is_int($roots) ? $roots : 0);
+    }
+
+    /**
+     * @return int how many comments had one
+     */
+    public function clearIpHashes(): int
+    {
+        $cleared = $this->createQueryBuilder('c')
+            ->update()
+            ->set('c.ipHash', 'NULL')
+            ->where('c.ipHash IS NOT NULL')
+            ->getQuery()
+            ->execute();
+
+        return is_int($cleared) ? $cleared : 0;
+    }
+
+    /**
+     * Comments the visitor may see. A reply also needs a visible root: the page shows it only
+     * below one.
+     */
+    private function visible(string $reference, bool $includePending): QueryBuilder
+    {
+        return $this->createQueryBuilder('c')
+            ->leftJoin('c.parent', 'p')
+            ->andWhere('c.reference = :reference')
+            ->andWhere('c.status IN (:statuses)')
+            ->andWhere('p.id IS NULL OR p.status IN (:statuses)')
+            ->setParameter('reference', $reference)
+            ->setParameter('statuses', $this->visibleStatuses($includePending));
+    }
+
+    private function rootsForAdmin(string $reference): QueryBuilder
+    {
+        return $this->createQueryBuilder('c')
+            ->leftJoin('c.parent', 'p')
+            ->andWhere('c.reference = :reference')
+            ->andWhere('c.status != :deleted')
+            ->andWhere('p.id IS NULL OR p.status = :deleted')
+            ->setParameter('reference', $reference)
+            ->setParameter('deleted', CommentStatus::Deleted);
+    }
+
+    /**
+     * @return CommentStatus[]
+     */
+    private function visibleStatuses(bool $includePending): array
+    {
+        $statuses = CommentStatus::publicStatuses();
+        if ($includePending) {
+            $statuses[] = CommentStatus::Pending;
+        }
+
+        return $statuses;
+    }
+
+    /**
+     * @return list<DiscussionComment>
+     */
+    private function comments(QueryBuilder $qb): array
+    {
+        /** @var list<DiscussionComment> $comments */
+        $comments = $qb->getQuery()->getResult();
 
         return $comments;
     }

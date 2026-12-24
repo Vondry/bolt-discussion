@@ -28,10 +28,8 @@ class DiscussionEntityTest extends TestCase
             ->setParent($parent)
             ->setAuthor($user)
             ->setAuthorName('Tester')
-            ->setAuthorEmail('tester@example.test')
             ->setBody('Hello')
-            ->setStatus(CommentStatus::Pending)
-            ->setIpHash('hash');
+            ->setStatus(CommentStatus::Pending);
 
         $createdAt = $comment->getCreatedAt();
         $oldUpdatedAt = $comment->getUpdatedAt();
@@ -45,12 +43,10 @@ class DiscussionEntityTest extends TestCase
         self::assertSame([], $comment->getReplies()->toArray());
         self::assertSame($user, $comment->getAuthor());
         self::assertSame('Tester', $comment->getAuthorName());
-        self::assertSame('tester@example.test', $comment->getAuthorEmail());
         self::assertSame('Hello', $comment->getBody());
         self::assertSame(CommentStatus::Pending, $comment->getStatus());
         self::assertSame($createdAt, $comment->getCreatedAt());
         self::assertNotSame($oldUpdatedAt, $comment->getUpdatedAt());
-        self::assertSame('hash', $comment->getIpHash());
         self::assertSame([], $comment->getReactions()->toArray());
     }
 
@@ -65,14 +61,12 @@ class DiscussionEntityTest extends TestCase
         $reaction = (new DiscussionReaction())
             ->setComment($comment)
             ->setEmoji('👍')
-            ->setVisitorToken('anon:abc')
-            ->setIpHash('hash');
+            ->setVisitorToken('anon:abc');
 
         self::assertNull($reaction->getId());
         self::assertSame($comment, $reaction->getComment());
         self::assertSame('👍', $reaction->getEmoji());
         self::assertSame('anon:abc', $reaction->getVisitorToken());
-        self::assertSame('hash', $reaction->getIpHash());
         self::assertLessThanOrEqual(new DateTimeImmutable(), $reaction->getCreatedAt());
     }
 

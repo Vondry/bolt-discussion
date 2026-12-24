@@ -4,8 +4,11 @@ declare(strict_types=1);
 
 namespace Bolt\Discussion\Controller;
 
+use Bolt\Discussion\Service\BuiltAssets;
 use Symfony\Component\HttpFoundation\BinaryFileResponse;
+use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\Response;
+use Symfony\Component\HttpKernel\Attribute\AsController;
 use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
 use Symfony\Component\Routing\Attribute\Route;
 
@@ -14,37 +17,42 @@ use Symfony\Component\Routing\Attribute\Route;
  * public/build directory. This lets the extension work as a symlinked Composer
  * "path" repository without copying anything into the project's web root.
  */
+#[AsController]
 class AssetController
 {
-    private const ALLOWED_ASSETS = [
-        'discussion.js' => 'application/javascript',
-        'discussion.css' => 'text/css',
-    ];
+    private const HOUR = 3600;
+    private const YEAR = 31536000;
+
+    public function __construct(
+        private readonly BuiltAssets $assets,
+    ) {
+    }
 
     #[Route('/discussion/asset/{file}', name: 'bolt_discussion_asset', methods: ['GET'], requirements: ['file' => '[A-Za-z0-9_\-\.]+'])]
-    public function serve(string $file): Response
+    public function serve(string $file, Request $request): Response
     {
-        if (! isset(self::ALLOWED_ASSETS[$file])) {
+        $path = $this->assets->path($file);
+        $version = $this->assets->version($file);
+        if ($path === null || $version === null) {
             throw new NotFoundHttpException('Asset not found.');
         }
 
-        $buildDir = realpath(\dirname(__DIR__, 2) . '/public/build');
-        if ($buildDir === false) {
-            throw new NotFoundHttpException('Asset not found.');
-        }
-
-        // Require the resolved file to be a direct child of the build directory.
-        // This rejects traversal as well as symlinks pointing outside that directory.
-        $real = realpath($buildDir . DIRECTORY_SEPARATOR . $file);
-        if ($real === false || \dirname($real) !== $buildDir || ! is_file($real)) {
-            throw new NotFoundHttpException('Asset not found.');
-        }
-
-        $response = new BinaryFileResponse($real);
+        $response = new BinaryFileResponse($path);
         $response->setPublic();
-        $response->setMaxAge(3600);
-        $response->headers->set('Content-Type', self::ALLOWED_ASSETS[$file]);
+        $response->setEtag($version);
+        $response->headers->set('Content-Type', (string) $this->assets->contentType($file));
         $response->headers->set('X-Content-Type-Options', 'nosniff');
+
+        // Only the URL of this very content may be kept for good: around an update, a page can
+        // ask for a version that this server does not have.
+        if (($request->query->all()['v'] ?? null) === $version) {
+            $response->setMaxAge(self::YEAR);
+            $response->setImmutable();
+        } else {
+            $response->setMaxAge(self::HOUR);
+        }
+
+        $response->isNotModified($request);
 
         return $response;
     }

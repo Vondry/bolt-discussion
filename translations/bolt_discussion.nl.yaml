@@ -17,6 +17,9 @@
 'Something went wrong.': 'Er ging iets mis.'
 'Network error. Please try again.': 'Netwerkfout. Probeer het opnieuw.'
 'Delete this comment?': 'Deze reactie verwijderen?'
+'Show more replies': 'Meer antwoorden tonen'
+'New comments: %count%': 'Nieuwe reacties: %count%'
+'Comments are closed.': 'De reacties zijn gesloten.'
 
 # Validatie / API-fouten
 'Invalid discussion reference.': 'Ongeldige discussiereferentie.'
@@ -37,6 +40,7 @@
 'Comment not available.': 'Reactie niet beschikbaar.'
 'Invalid polling cursor.': 'Ongeldige pollingcursor.'
 'Invalid comment polling request.': 'Ongeldig verzoek om reacties bij te werken.'
+'The site is under maintenance. Please try again later.': 'De site is in onderhoud. Probeer het later opnieuw.'
 
 # Beheer
 'Discussion': 'Discussie'
@@ -53,6 +57,9 @@
 'reply': 'antwoord'
 'Approve': 'Goedkeuren'
 'Mark spam': 'Als spam markeren'
+'Not spam': 'Geen spam'
+'Pending comments': 'Reacties in afwachting'
+'No comments are waiting for approval.': 'Er wachten geen reacties op goedkeuring.'
 'Comment #%id% deleted.': 'Reactie #%id% verwijderd.'
 'Comment #%id% approved.': 'Reactie #%id% goedgekeurd.'
 'Comment #%id% marked as spam.': 'Reactie #%id% gemarkeerd als spam.'

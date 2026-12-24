@@ -5,12 +5,16 @@ declare(strict_types=1);
 namespace Bolt\Discussion\Controller\Backend;
 
 use Bolt\Controller\Backend\BackendZoneInterface;
+use Bolt\Discussion\DiscussionReference;
 use Bolt\Discussion\Entity\DiscussionComment;
 use Bolt\Discussion\Enum\CommentStatus;
 use Bolt\Discussion\Repository\DiscussionCommentRepository;
 use Bolt\Discussion\Repository\DiscussionReactionRepository;
+use Bolt\Discussion\Service\CountLabel;
 use Bolt\Discussion\Service\DiscussionManager;
-use MessageFormatter;
+use Closure;
+use Pagerfanta\Adapter\CallbackAdapter;
+use Pagerfanta\Pagerfanta;
 use Symfony\Bundle\FrameworkBundle\Controller\AbstractController;
 use Symfony\Component\HttpFoundation\RedirectResponse;
 use Symfony\Component\HttpFoundation\Request;
@@ -18,8 +22,6 @@ use Symfony\Component\HttpFoundation\Response;
 use Symfony\Component\HttpKernel\Exception\BadRequestHttpException;
 use Symfony\Component\Routing\Attribute\Route;
 use Symfony\Component\Security\Http\Attribute\IsGranted;
-use Symfony\Component\Translation\TranslatorBagInterface;
-use Symfony\Contracts\Translation\LocaleAwareInterface;
 use Symfony\Contracts\Translation\TranslatorInterface;
 
 #[IsGranted('ROLE_EDITOR')]
@@ -28,52 +30,105 @@ class DiscussionAdminController extends AbstractController implements BackendZon
 {
     private const CSRF_ID = 'bolt_discussion_admin';
     private const DOMAIN = 'bolt_discussion';
-    private const REFERENCE_PATTERN = '/\A[A-Za-z0-9_.:-]{1,191}\z/D';
+    private const DISCUSSIONS_PER_PAGE = 50;
+    private const THREADS_PER_PAGE = 25;
+    private const PENDING_PER_PAGE = 50;
 
     public function __construct(
         private readonly DiscussionManager $manager,
         private readonly DiscussionCommentRepository $comments,
         private readonly DiscussionReactionRepository $reactions,
         private readonly TranslatorInterface $translator,
+        private readonly CountLabel $countLabel,
     ) {
     }
 
     #[Route('', name: 'bolt_discussion_admin', methods: ['GET'])]
-    public function index(): Response
+    public function index(Request $request): Response
     {
         return $this->render('@bolt-discussion/backend/index.html.twig', [
-            'discussions' => $this->comments->findReferencesOverview(),
-        ]);
-    }
-
-    #[Route('/view/{reference}', name: 'bolt_discussion_admin_thread', methods: ['GET'], requirements: ['reference' => '[A-Za-z0-9_.:-]{1,191}'])]
-    public function thread(string $reference): Response
-    {
-        $comments = $this->comments->findForAdmin($reference);
-        $ids = array_map(static fn (DiscussionComment $c): int => (int) $c->getId(), $comments);
-        $reactions = $this->reactions->summaryFor($ids, '');
-        $locale = $this->translator instanceof LocaleAwareInterface ? $this->translator->getLocale() : 'en';
-        $replyCountForms = $this->replyCountForms($locale);
-
-        return $this->render('@bolt-discussion/backend/thread.html.twig', [
-            'reference' => $reference,
-            'comments' => $comments,
-            'commentCountLabel' => $this->commentCountLabel(count($comments), $locale),
-            'threads' => $this->buildThreads($comments, $replyCountForms),
-            'reactions' => $reactions,
-            'replyCountForms' => $replyCountForms,
+            'discussions' => $this->page(
+                $request,
+                self::DISCUSSIONS_PER_PAGE,
+                $this->comments->countReferences(...),
+                $this->comments->findReferencesOverview(...)
+            ),
+            'pending' => $this->comments->countPending(),
         ]);
     }
 
     /**
+     * The comments of all discussions that wait for approval.
+     */
+    #[Route('/pending', name: 'bolt_discussion_admin_pending', methods: ['GET'])]
+    public function pending(Request $request): Response
+    {
+        return $this->render('@bolt-discussion/backend/pending.html.twig', [
+            'comments' => $this->page(
+                $request,
+                self::PENDING_PER_PAGE,
+                $this->comments->countPending(...),
+                $this->comments->findPending(...)
+            ),
+        ]);
+    }
+
+    #[Route('/view/{reference}', name: 'bolt_discussion_admin_thread', methods: ['GET'], requirements: ['reference' => DiscussionReference::PATTERN])]
+    public function thread(string $reference, Request $request): Response
+    {
+        $roots = $this->page(
+            $request,
+            self::THREADS_PER_PAGE,
+            fn (): int => $this->comments->countRootsForAdmin($reference),
+            fn (int $offset, int $length): array => $this->comments->findRootsForAdmin($reference, $offset, $length)
+        );
+        /** @var list<DiscussionComment> $comments */
+        $comments = [...$roots->getCurrentPageResults()];
+        $comments = [...$comments, ...$this->comments->findRepliesForAdmin($this->ids($comments))];
+
+        return $this->render('@bolt-discussion/backend/thread.html.twig', [
+            'reference' => $reference,
+            'comments' => $comments,
+            'commentCountLabel' => $this->countLabel->comments($this->comments->countForAdmin($reference)),
+            'threads' => $this->buildThreads($comments),
+            'pages' => $roots,
+            'reactions' => $this->reactions->summaryFor($this->ids($comments), ''),
+        ]);
+    }
+
+    /**
+     * @template T
+     * @param Closure(): int $count
+     * @param Closure(int, int): iterable<array-key, T> $slice gets the offset and the length
+     * @return Pagerfanta<T> on the requested page, or on the nearest one that exists
+     */
+    private function page(Request $request, int $perPage, Closure $count, Closure $slice): Pagerfanta
+    {
+        /** @var CallbackAdapter<T> $adapter */
+        $adapter = new CallbackAdapter(static fn (): int => max(0, $count()), $slice);
+        $pager = new Pagerfanta($adapter);
+        $pager->setNormalizeOutOfRangePages(true);
+        $pager->setMaxPerPage(max(1, $perPage));
+        $pager->setCurrentPage(max(1, (int) $request->query->get('page', '1')));
+
+        return $pager;
+    }
+
+    /**
+     * @param DiscussionComment[] $comments
+     * @return list<int>
+     */
+    private function ids(array $comments): array
+    {
+        return array_values(array_map(static fn (DiscussionComment $comment): int => (int) $comment->getId(), $comments));
+    }
+
+    /**
      * @param DiscussionComment[] $comments newest-first, as returned by the admin repository
-     * @param array<string, string> $replyCountForms
      * @return list<array{comment: DiscussionComment, replies: list<DiscussionComment>, replyLabel: string, orphan: bool}>
      */
-    private function buildThreads(array $comments, array $replyCountForms): array
+    private function buildThreads(array $comments): array
     {
-        $locale = $this->translator instanceof LocaleAwareInterface ? $this->translator->getLocale() : 'en';
-
         /** @var array<int, DiscussionComment> $roots root comments keyed by id, in encounter order */
         $roots = [];
         foreach ($comments as $comment) {
@@ -108,7 +163,7 @@ class DiscussionAdminController extends AbstractController implements BackendZon
             $threads[] = [
                 'comment' => $root,
                 'replies' => $replies,
-                'replyLabel' => $this->replyCountLabel(count($replies), $locale, $replyCountForms),
+                'replyLabel' => $this->countLabel->replies(count($replies)),
                 'orphan' => false,
             ];
         }
@@ -117,86 +172,12 @@ class DiscussionAdminController extends AbstractController implements BackendZon
             $threads[] = [
                 'comment' => $orphan,
                 'replies' => [],
-                'replyLabel' => $this->replyCountLabel(0, $locale, $replyCountForms),
+                'replyLabel' => $this->countLabel->replies(0),
                 'orphan' => true,
             ];
         }
 
         return $threads;
-    }
-
-    /**
-     * @return array<string, string>
-     */
-    private function replyCountForms(string $locale): array
-    {
-        return $this->pluralForms('reply_count', $locale);
-    }
-
-    /**
-     * @param array<string, string> $forms
-     */
-    private function replyCountLabel(int $count, string $locale, array $forms): string
-    {
-        return $this->pluralLabel($count, $locale, $forms, '%count% replies');
-    }
-
-    private function commentCountLabel(int $count, string $locale): string
-    {
-        return $this->pluralLabel($count, $locale, $this->pluralForms('comment_count', $locale), '%count% comments');
-    }
-
-    /**
-     * Reads the CLDR plural forms (one/few/many/other) for a translation key
-     * straight from the message catalogue, taking only the categories a locale
-     * actually defines (Czech has no "many", etc.). Reading the catalogue
-     * instead of probing each key with trans() avoids flagging the absent
-     * categories as missing translations.
-     *
-     * @return array<string, string>
-     */
-    private function pluralForms(string $key, string $locale): array
-    {
-        if (! $this->translator instanceof TranslatorBagInterface) {
-            return [];
-        }
-
-        $messages = $this->translator->getCatalogue($locale)->all(self::DOMAIN);
-
-        $forms = [];
-        foreach (['one', 'few', 'many', 'other'] as $category) {
-            $formKey = $key . '.' . $category;
-            if (is_string($messages[$formKey] ?? null)) {
-                $forms[$category] = $messages[$formKey];
-            }
-        }
-
-        return $forms;
-    }
-
-    /**
-     * Picks the correct plural form for $count using the locale's CLDR rules
-     * (e.g. Czech: 1 → one, 2-4 → few, 5+ → other) and substitutes %count%.
-     *
-     * @param array<string, string> $forms
-     */
-    private function pluralLabel(int $count, string $locale, array $forms, string $fallback): string
-    {
-        $category = $count === 1 ? 'one' : 'other';
-        if (class_exists(MessageFormatter::class)) {
-            $selected = MessageFormatter::formatMessage(
-                $locale,
-                '{count, plural, one {one} few {few} many {many} other {other}}',
-                ['count' => $count]
-            );
-            if (is_string($selected)) {
-                $category = $selected;
-            }
-        }
-
-        $template = $forms[$category] ?? $forms['other'] ?? $fallback;
-
-        return str_replace('%count%', (string) $count, $template);
     }
 
     #[Route('/comment/{id}/{action}', name: 'bolt_discussion_admin_action', methods: ['POST'], requirements: ['id' => '\d+', 'action' => 'delete|restore|spam'])]
@@ -205,7 +186,7 @@ class DiscussionAdminController extends AbstractController implements BackendZon
         if (! $this->isCsrfTokenValid(self::CSRF_ID, (string) $request->request->get('_token'))) {
             $this->addFlash('danger', $this->translator->trans('Invalid security token.', [], self::DOMAIN));
 
-            return $this->redirectToThread($comment, $request);
+            return $this->redirectBack($comment, $request);
         }
 
         $flashKey = match ($action) {
@@ -215,25 +196,31 @@ class DiscussionAdminController extends AbstractController implements BackendZon
             default => throw new BadRequestHttpException('Unknown moderation action.'),
         };
 
+        // Doctrine clears the id of a removed entity.
+        $id = $comment->getId();
         match ($action) {
             'delete' => $this->manager->deleteComment($comment),
             'restore' => $this->manager->setStatus($comment, CommentStatus::Published),
             default => $this->manager->setStatus($comment, CommentStatus::Spam),
         };
 
-        $this->addFlash('success', $this->translator->trans($flashKey, ['%id%' => $comment->getId()], self::DOMAIN));
+        $this->addFlash('success', $this->translator->trans($flashKey, ['%id%' => $id], self::DOMAIN));
 
-        return $this->redirectToThread($comment, $request);
+        return $this->redirectBack($comment, $request);
     }
 
-    private function redirectToThread(DiscussionComment $comment, Request $request): RedirectResponse
+    private function redirectBack(DiscussionComment $comment, Request $request): RedirectResponse
     {
+        if ($request->request->get('return') === 'pending') {
+            return $this->redirectToRoute('bolt_discussion_admin_pending');
+        }
+
         // The posted reference is only a convenience for returning to the right
         // listing. Fall back to the comment's own (always valid) reference when
         // it is missing or malformed, so a crafted value cannot break route
         // generation (InvalidParameterException => 500).
         $reference = (string) $request->request->get('reference', '');
-        if (preg_match(self::REFERENCE_PATTERN, $reference) !== 1) {
+        if (! DiscussionReference::isValid($reference)) {
             $reference = $comment->getReference();
         }
 

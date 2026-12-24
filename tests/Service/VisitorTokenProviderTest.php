@@ -20,7 +20,7 @@ class VisitorTokenProviderTest extends TestCase
         if ($request !== null) {
             $stack->push($request);
         }
-        $security = $this->createMock(Security::class);
+        $security = self::createStub(Security::class);
         $security->method('getUser')->willReturn($user);
         $security->method('isGranted')->willReturnCallback(
             static fn (string $role): bool => $role === 'ROLE_EDITOR' && $isEditor
@@ -40,7 +40,7 @@ class VisitorTokenProviderTest extends TestCase
 
     public function testLoggedInUserTokenIsNamespaced(): void
     {
-        $user = $this->createMock(User::class);
+        $user = self::createStub(User::class);
         $user->method('getId')->willReturn(42);
 
         self::assertSame('user:42', $this->provider(new Request(), $user)->getToken());
@@ -87,22 +87,20 @@ class VisitorTokenProviderTest extends TestCase
         self::assertMatchesRegularExpression('/^anon:[a-f0-9]{32}$/', $token);
     }
 
-    public function testLocalStorageHeaderRecoversIdentityWhenCookieMissing(): void
+    public function testVisitorWithoutCookieHasNoTokenUntilOneIsNeeded(): void
     {
-        $vid = str_repeat('ab', 16); // 32 hex chars
-        $request = new Request(server: ['HTTP_X_BD_VISITOR' => $vid]);
+        $provider = $this->provider(new Request(), null);
 
-        $provider = $this->provider($request, null);
-
-        // The header drives the identity …
-        self::assertSame('anon:' . $vid, $provider->getToken());
-
-        // … and is re-issued as the cookie so later requests converge on it.
+        self::assertNull($provider->getExistingToken());
         $response = new Response();
         $provider->applyCookie($response);
-        $cookies = $response->headers->getCookies();
-        self::assertCount(1, $cookies);
-        self::assertSame($vid, $cookies[0]->getValue());
+        self::assertSame([], $response->headers->getCookies());
+
+        $token = $provider->getToken();
+        self::assertSame($token, $provider->getExistingToken());
+        $provider->applyCookie($response);
+        self::assertCount(1, $response->headers->getCookies());
+        self::assertSame($token, 'anon:' . $response->headers->getCookies()[0]->getValue());
     }
 
     public function testValidCookieTakesPrecedenceOverHeader(): void

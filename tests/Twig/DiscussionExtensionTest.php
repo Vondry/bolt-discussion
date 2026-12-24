@@ -5,13 +5,17 @@ declare(strict_types=1);
 namespace Bolt\Discussion\Tests\Twig;
 
 use Bolt\Discussion\Repository\DiscussionCommentRepository;
+use Bolt\Discussion\Service\CountLabel;
 use Bolt\Discussion\Service\DiscussionConfig;
 use Bolt\Discussion\Service\DiscussionManager;
+use Bolt\Discussion\Service\ReferenceSigner;
 use Bolt\Discussion\Service\VisitorTokenProvider;
 use Bolt\Discussion\Twig\DiscussionExtension;
 use PHPUnit\Framework\TestCase;
+use Psr\Log\NullLogger;
 use RuntimeException;
 use Stringable;
+use Symfony\Component\HttpFoundation\RequestStack;
 use Symfony\Component\Routing\Generator\UrlGeneratorInterface;
 use Symfony\Component\Security\Csrf\CsrfToken;
 use Symfony\Component\Security\Csrf\CsrfTokenManagerInterface;
@@ -32,15 +36,7 @@ class DiscussionExtensionTest extends TestCase
 {
     public function testTwigFunctionsAreRegistered(): void
     {
-        $extension = new DiscussionExtension(
-            self::createStub(DiscussionConfig::class),
-            self::createStub(DiscussionManager::class),
-            self::createStub(VisitorTokenProvider::class),
-            self::createStub(DiscussionCommentRepository::class),
-            self::createStub(UrlGeneratorInterface::class),
-            self::createStub(CsrfTokenManagerInterface::class),
-            self::createStub(TranslatorInterface::class),
-        );
+        $extension = $this->extension(self::createStub(DiscussionConfig::class), self::createStub(DiscussionManager::class), self::createStub(VisitorTokenProvider::class), self::createStub(DiscussionCommentRepository::class), self::createStub(UrlGeneratorInterface::class), self::createStub(CsrfTokenManagerInterface::class), self::createStub(TranslatorInterface::class));
 
         $functions = $extension->getFunctions();
 
@@ -50,7 +46,7 @@ class DiscussionExtensionTest extends TestCase
 
     public function testInitialPageIsRenderedAndSafelyEmbeddedForHydration(): void
     {
-        $config = $this->createMock(DiscussionConfig::class);
+        $config = self::createStub(DiscussionConfig::class);
         $config->method('pollInterval')->willReturn(10000);
         $config->method('reactionsEnabled')->willReturn(true);
         $config->method('reactions')->willReturn(['👍']);
@@ -81,10 +77,10 @@ class DiscussionExtensionTest extends TestCase
             ->with('article-1', null, null, false)
             ->willReturn($initialPage);
 
-        $visitor = $this->createMock(VisitorTokenProvider::class);
+        $visitor = self::createStub(VisitorTokenProvider::class);
         $visitor->method('isModerator')->willReturn(false);
 
-        $router = $this->createMock(UrlGeneratorInterface::class);
+        $router = self::createStub(UrlGeneratorInterface::class);
         $router->method('generate')->willReturnCallback(
             static fn (string $route, array $parameters = []): string => match ($route) {
                 'bolt_discussion_api_csrf_token' => '/discussion/api/csrf/token',
@@ -95,7 +91,7 @@ class DiscussionExtensionTest extends TestCase
             }
         );
 
-        $csrf = $this->createMock(CsrfTokenManagerInterface::class);
+        $csrf = self::createStub(CsrfTokenManagerInterface::class);
         $csrf->method('getToken')->willReturn(new CsrfToken('bolt_discussion', 'csrf-value'));
 
         $translator = $this->fakeTranslator();
@@ -108,15 +104,7 @@ class DiscussionExtensionTest extends TestCase
             static fn (string $message): string => $message
         ));
 
-        $extension = new DiscussionExtension(
-            $config,
-            $manager,
-            $visitor,
-            self::createStub(DiscussionCommentRepository::class),
-            $router,
-            $csrf,
-            $translator,
-        );
+        $extension = $this->extension($config, $manager, $visitor, self::createStub(DiscussionCommentRepository::class), $router, $csrf, $translator);
 
         $html = $extension->render($twig, 'article-1', ['title' => 'Comments']);
 
@@ -172,22 +160,14 @@ class DiscussionExtensionTest extends TestCase
             ->with('rockfest-2027-lineup')
             ->willReturn(12);
 
-        $extension = new DiscussionExtension(
-            self::createStub(DiscussionConfig::class),
-            self::createStub(DiscussionManager::class),
-            self::createStub(VisitorTokenProvider::class),
-            $comments,
-            self::createStub(UrlGeneratorInterface::class),
-            self::createStub(CsrfTokenManagerInterface::class),
-            self::createStub(TranslatorInterface::class),
-        );
+        $extension = $this->extension(self::createStub(DiscussionConfig::class), self::createStub(DiscussionManager::class), self::createStub(VisitorTokenProvider::class), $comments, self::createStub(UrlGeneratorInterface::class), self::createStub(CsrfTokenManagerInterface::class), self::createStub(TranslatorInterface::class));
 
         self::assertSame(12, $extension->count(new Markup('rockfest-2027-lineup', 'UTF-8')));
     }
 
     public function testRenderingWithoutTranslatorCatalogueUsesFallbackReplyLabelsAndInitials(): void
     {
-        $config = $this->createMock(DiscussionConfig::class);
+        $config = self::createStub(DiscussionConfig::class);
         $config->method('pollInterval')->willReturn(10000);
         $config->method('reactionsEnabled')->willReturn(false);
         $config->method('reactions')->willReturn([]);
@@ -228,10 +208,10 @@ class DiscussionExtensionTest extends TestCase
                 'serverTime' => '2026-06-23T10:06:00+00:00',
             ]);
 
-        $visitor = $this->createMock(VisitorTokenProvider::class);
+        $visitor = self::createStub(VisitorTokenProvider::class);
         $visitor->method('isModerator')->willReturn(false);
 
-        $router = $this->createMock(UrlGeneratorInterface::class);
+        $router = self::createStub(UrlGeneratorInterface::class);
         $router->method('generate')->willReturnCallback(
             static fn (string $route, array $parameters = []): string => match ($route) {
                 'bolt_discussion_api_csrf_token' => '/discussion/api/csrf/token',
@@ -242,7 +222,7 @@ class DiscussionExtensionTest extends TestCase
             }
         );
 
-        $csrf = $this->createMock(CsrfTokenManagerInterface::class);
+        $csrf = self::createStub(CsrfTokenManagerInterface::class);
         $csrf->method('getToken')->willReturn(new CsrfToken('bolt_discussion', 'csrf-value'));
 
         $translator = new class() implements TranslatorInterface {
@@ -265,15 +245,7 @@ class DiscussionExtensionTest extends TestCase
         $twig = new Environment($loader);
         $twig->addFilter(new TwigFilter('trans', static fn (string $message): string => $message));
 
-        $html = (new DiscussionExtension(
-            $config,
-            $manager,
-            $visitor,
-            self::createStub(DiscussionCommentRepository::class),
-            $router,
-            $csrf,
-            $translator,
-        ))->render($twig, 'article-1');
+        $html = ($this->extension($config, $manager, $visitor, self::createStub(DiscussionCommentRepository::class), $router, $csrf, $translator))->render($twig, 'article-1');
 
         self::assertStringContainsString('1 replies', $html);
         self::assertMatchesRegularExpression('/>\s*\?\s*<\/span>/', $html);
@@ -360,7 +332,7 @@ class DiscussionExtensionTest extends TestCase
         ?LoaderInterface $themeLoader = null
     ): string {
         $expectedReference = (string) $reference;
-        $config = $this->createMock(DiscussionConfig::class);
+        $config = self::createStub(DiscussionConfig::class);
         $config->method('pollInterval')->willReturn(10000);
         $config->method('reactionsEnabled')->willReturn(true);
         $config->method('reactions')->willReturn(['👍']);
@@ -380,10 +352,10 @@ class DiscussionExtensionTest extends TestCase
                 'serverTime' => '2026-06-23T10:00:00+00:00',
             ]);
 
-        $visitor = $this->createMock(VisitorTokenProvider::class);
+        $visitor = self::createStub(VisitorTokenProvider::class);
         $visitor->method('isModerator')->willReturn(false);
 
-        $router = $this->createMock(UrlGeneratorInterface::class);
+        $router = self::createStub(UrlGeneratorInterface::class);
         $router->method('generate')->willReturnCallback(
             static fn (string $route, array $parameters = []): string => match ($route) {
                 'bolt_discussion_api_csrf_token' => '/discussion/api/csrf/token',
@@ -394,7 +366,7 @@ class DiscussionExtensionTest extends TestCase
             }
         );
 
-        $csrf = $this->createMock(CsrfTokenManagerInterface::class);
+        $csrf = self::createStub(CsrfTokenManagerInterface::class);
         $csrf->method('getToken')->willReturn(new CsrfToken('bolt_discussion', 'csrf-value'));
 
         // Default translator: identity trans() so untouched labels render as
@@ -406,15 +378,7 @@ class DiscussionExtensionTest extends TestCase
         $twig = new Environment($themeLoader instanceof LoaderInterface ? new ChainLoader([$themeLoader, $loader]) : $loader);
         $twig->addFilter(new TwigFilter('trans', static fn (string $message): string => $message));
 
-        $extension = new DiscussionExtension(
-            $config,
-            $manager,
-            $visitor,
-            self::createStub(DiscussionCommentRepository::class),
-            $router,
-            $csrf,
-            $translator,
-        );
+        $extension = $this->extension($config, $manager, $visitor, self::createStub(DiscussionCommentRepository::class), $router, $csrf, $translator);
 
         return $extension->render($twig, $reference, $options);
     }
@@ -426,6 +390,31 @@ class DiscussionExtensionTest extends TestCase
      * Records the keys passed to trans() so tests can assert that the absent
      * categories are never looked up (which would log them as missing).
      */
+    private function extension(
+        DiscussionConfig $config,
+        DiscussionManager $manager,
+        VisitorTokenProvider $visitor,
+        DiscussionCommentRepository $comments,
+        UrlGeneratorInterface $router,
+        CsrfTokenManagerInterface $csrf,
+        TranslatorInterface $translator,
+    ): DiscussionExtension {
+        return new DiscussionExtension(
+            $config,
+            $manager,
+            $visitor,
+            $comments,
+            $router,
+            $csrf,
+            $translator,
+            new CountLabel($translator),
+            new ReferenceSigner('secret'),
+            new RequestStack(),
+            new NullLogger(),
+            true,
+        );
+    }
+
     private function fakeTranslator(string $locale = 'en'): TranslatorInterface&LocaleAwareInterface&TranslatorBagInterface
     {
         return new class($locale) implements TranslatorInterface, LocaleAwareInterface, TranslatorBagInterface {

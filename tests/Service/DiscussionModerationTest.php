@@ -51,18 +51,17 @@ class DiscussionModerationTest extends TestCase
         return $comment;
     }
 
-    public function testDeleteSoftDeletesAndFlushes(): void
+    public function testDeleteRemovesTheComment(): void
     {
-        $comment = (new DiscussionComment())->setReference('demo')->setStatus(CommentStatus::Published);
+        $comment = $this->comment(1);
         $em = $this->createMock(EntityManagerInterface::class);
+        $em->expects(self::once())->method('remove')->with($comment);
         $em->expects(self::once())->method('flush');
 
         $this->manager($em)->deleteComment($comment);
-
-        self::assertSame(CommentStatus::Deleted, $comment->getStatus());
     }
 
-    public function testDeletingRootCascadesToRepliesSoNoneIsOrphaned(): void
+    public function testDeletingRootRemovesItsRepliesFirst(): void
     {
         $root = $this->comment(1);
         $replyA = $this->comment(2, $root);
@@ -71,14 +70,16 @@ class DiscussionModerationTest extends TestCase
         $comments = $this->createMock(DiscussionCommentRepository::class);
         $comments->expects(self::once())->method('findReplies')->with($root)->willReturn([$replyA, $replyB]);
 
+        $removed = [];
         $em = $this->createMock(EntityManagerInterface::class);
+        $em->method('remove')->willReturnCallback(static function (object $entity) use (&$removed): void {
+            $removed[] = $entity;
+        });
         $em->expects(self::once())->method('flush');
 
         $this->manager($em, $comments)->deleteComment($root);
 
-        self::assertSame(CommentStatus::Deleted, $root->getStatus());
-        self::assertSame(CommentStatus::Deleted, $replyA->getStatus(), 'Replies are deleted with their parent.');
-        self::assertSame(CommentStatus::Deleted, $replyB->getStatus());
+        self::assertSame([$replyA, $replyB, $root], $removed);
     }
 
     public function testDeletingRootPurgesReactionsForTheWholeThread(): void
@@ -87,7 +88,7 @@ class DiscussionModerationTest extends TestCase
         $reply = $this->comment(2, $root);
 
         $comments = $this->createMock(DiscussionCommentRepository::class);
-        $comments->method('findReplies')->with($root)->willReturn([$reply]);
+        $comments->expects(self::atLeastOnce())->method('findReplies')->with($root)->willReturn([$reply]);
 
         $reactions = $this->createMock(DiscussionReactionRepository::class);
         $reactions->expects(self::once())->method('deleteForComments')->with([1, 2]);
@@ -95,7 +96,7 @@ class DiscussionModerationTest extends TestCase
         $this->manager(self::createStub(EntityManagerInterface::class), $comments, $reactions)->deleteComment($root);
     }
 
-    public function testDeletingReplyDoesNotLookUpFurtherReplies(): void
+    public function testDeletingReplyLeavesItsParentAlone(): void
     {
         $root = $this->comment(1);
         $reply = $this->comment(2, $root);
@@ -106,10 +107,10 @@ class DiscussionModerationTest extends TestCase
         $reactions = $this->createMock(DiscussionReactionRepository::class);
         $reactions->expects(self::once())->method('deleteForComments')->with([2]);
 
-        $this->manager(self::createStub(EntityManagerInterface::class), $comments, $reactions)->deleteComment($reply);
+        $em = $this->createMock(EntityManagerInterface::class);
+        $em->expects(self::once())->method('remove')->with($reply);
 
-        self::assertSame(CommentStatus::Deleted, $reply->getStatus());
-        self::assertSame(CommentStatus::Published, $root->getStatus(), 'Deleting a reply leaves its parent untouched.');
+        $this->manager($em, $comments, $reactions)->deleteComment($reply);
     }
 
     public function testApprovePendingComment(): void
