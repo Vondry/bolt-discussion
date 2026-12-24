@@ -14,7 +14,7 @@ class DiscussionConfigTest extends TestCase
 {
     public function testDefaultAndInvalidPageSizesUseTen(): void
     {
-        $registry = $this->createMock(ExtensionRegistry::class);
+        $registry = self::createStub(ExtensionRegistry::class);
         $registry->method('getExtension')->willReturn(null);
         $config = new DiscussionConfig($registry);
 
@@ -32,7 +32,7 @@ class DiscussionConfigTest extends TestCase
 
     public function testReactionRateLimitDefaults(): void
     {
-        $registry = $this->createMock(ExtensionRegistry::class);
+        $registry = self::createStub(ExtensionRegistry::class);
         $registry->method('getExtension')->willReturn(null);
         $config = new DiscussionConfig($registry);
 
@@ -42,7 +42,7 @@ class DiscussionConfigTest extends TestCase
 
     public function testConfiguredValuesAreReturnedWithTypedFallbacks(): void
     {
-        $extension = $this->createMock(Extension::class);
+        $extension = self::createStub(Extension::class);
         $extension->method('getConfig')->willReturn(new Collection([
             'moderation' => 'queue',
             'poll_interval' => 2500,
@@ -59,7 +59,7 @@ class DiscussionConfigTest extends TestCase
         ]));
 
         $registry = $this->createMock(ExtensionRegistry::class);
-        $registry->method('getExtension')->with(Extension::class)->willReturn($extension);
+        $registry->expects(self::atLeastOnce())->method('getExtension')->with(Extension::class)->willReturn($extension);
 
         $config = new DiscussionConfig($registry);
 
@@ -82,10 +82,10 @@ class DiscussionConfigTest extends TestCase
 
     public function testNonArrayReactionsConfigReturnsEmptyList(): void
     {
-        $extension = $this->createMock(Extension::class);
+        $extension = self::createStub(Extension::class);
         $extension->method('getConfig')->willReturn(new Collection(['reactions' => '👍']));
 
-        $registry = $this->createMock(ExtensionRegistry::class);
+        $registry = self::createStub(ExtensionRegistry::class);
         $registry->method('getExtension')->willReturn($extension);
 
         self::assertSame([], (new DiscussionConfig($registry))->reactions());

@@ -4,18 +4,23 @@ declare(strict_types=1);
 
 namespace Bolt\Discussion\Twig;
 
+use Bolt\Discussion\DiscussionReference;
+use Bolt\Discussion\EventSubscriber\AssetInjectionSubscriber;
 use Bolt\Discussion\Repository\DiscussionCommentRepository;
+use Bolt\Discussion\Service\CountLabel;
 use Bolt\Discussion\Service\DiscussionConfig;
 use Bolt\Discussion\Service\DiscussionManager;
+use Bolt\Discussion\Service\ReferenceSigner;
 use Bolt\Discussion\Service\VisitorTokenProvider;
 use DateTimeImmutable;
 use DateTimeInterface;
-use MessageFormatter;
+use InvalidArgumentException;
+use Psr\Log\LoggerInterface;
 use Stringable;
+use Symfony\Component\DependencyInjection\Attribute\Autowire;
+use Symfony\Component\HttpFoundation\RequestStack;
 use Symfony\Component\Routing\Generator\UrlGeneratorInterface;
 use Symfony\Component\Security\Csrf\CsrfTokenManagerInterface;
-use Symfony\Component\Translation\TranslatorBagInterface;
-use Symfony\Contracts\Translation\LocaleAwareInterface;
 use Symfony\Contracts\Translation\TranslatorInterface;
 use Twig\Environment;
 use Twig\Extension\AbstractExtension;
@@ -53,6 +58,12 @@ class DiscussionExtension extends AbstractExtension
         private readonly UrlGeneratorInterface $urlGenerator,
         private readonly CsrfTokenManagerInterface $csrfTokenManager,
         private readonly TranslatorInterface $translator,
+        private readonly CountLabel $countLabel,
+        private readonly ReferenceSigner $signer,
+        private readonly RequestStack $requestStack,
+        private readonly LoggerInterface $logger,
+        #[Autowire(param: 'kernel.debug')]
+        private readonly bool $debug,
     ) {
     }
 
@@ -72,25 +83,38 @@ class DiscussionExtension extends AbstractExtension
     public function render(Environment $twig, string|Stringable $reference, array $options = []): string
     {
         $reference = (string) $reference;
+        if (! $this->accepts($reference)) {
+            return '';
+        }
+
+        $closed = (bool) ($options['closed'] ?? false);
         $canModerate = $this->visitor->isModerator();
         $initialPage = $this->manager->getPage($reference, null, null, $canModerate);
         $initialPage['canModerate'] = $canModerate;
-        $locale = $this->translator instanceof LocaleAwareInterface ? $this->translator->getLocale() : 'en';
-        $replyCountForms = $this->replyCountForms($locale);
 
         $context = [
             'reference' => $reference,
             'title' => $options['title'] ?? null,
+            'closed' => $closed,
             'pollInterval' => $this->config->pollInterval(),
             'reactionsEnabled' => $this->config->reactionsEnabled(),
             'reactions' => $this->config->reactions(),
-            'repliesEnabled' => $this->config->repliesEnabled(),
+            'repliesEnabled' => $this->config->repliesEnabled() && ! $closed,
             'requireName' => $this->config->requireName(),
             'maxLength' => $this->config->maxLength(),
             'canModerate' => $canModerate,
-            'csrfToken' => $this->csrfTokenManager->getToken(self::CSRF_ID)->getValue(),
+            // A token starts a session, and then no cache may share the page. For an anonymous
+            // visitor the script fetches one before the first change instead.
+            'csrfToken' => $this->visitor->getUser() === null
+                ? ''
+                : $this->csrfTokenManager->getToken(self::CSRF_ID)->getValue(),
             'csrfTokenUrl' => $this->urlGenerator->generate('bolt_discussion_api_csrf_token'),
-            'listUrl' => $this->urlGenerator->generate('bolt_discussion_api_list', ['reference' => $reference]),
+            // Signed, so the API only serves discussions that a template prints. Part of the
+            // URL, so a theme's own template passes it on without a change.
+            'listUrl' => $this->urlGenerator->generate('bolt_discussion_api_list', [
+                'reference' => $reference,
+                ReferenceSigner::PARAMETER => $this->signer->sign($reference, $closed),
+            ]),
             // Routes require a numeric id, so generate with 0 and swap in the
             // client-side placeholder. The "/comment/0" segment is unambiguous.
             'reactionUrlTemplate' => str_replace(
@@ -103,17 +127,39 @@ class DiscussionExtension extends AbstractExtension
                 '/comment/' . self::ID_PLACEHOLDER,
                 $this->urlGenerator->generate('bolt_discussion_api_delete', ['id' => 0])
             ),
-            'locale' => $locale,
-            'labels' => $this->jsLabels($options, $locale),
+            'locale' => $this->countLabel->locale(),
+            'labels' => $this->jsLabels($options),
             'initialPage' => $initialPage,
             'initialJson' => json_encode(
                 $initialPage,
                 JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_THROW_ON_ERROR
             ),
-            'initialThreads' => $this->initialThreads($initialPage['comments'], $locale, $replyCountForms),
+            'initialThreads' => $this->initialThreads($initialPage['comments']),
         ];
 
+        // Tells AssetInjectionSubscriber to add the CSS and JavaScript.
+        $this->requestStack->getMainRequest()?->attributes->set(AssetInjectionSubscriber::RENDERED, true);
+
         return $twig->render($this->template($twig), $context);
+    }
+
+    /**
+     * The API's URLs contain the reference. With one that the routes don't match, the widget
+     * would look normal, but every request of it would fail.
+     */
+    private function accepts(string $reference): bool
+    {
+        if (DiscussionReference::isValid($reference)) {
+            return true;
+        }
+
+        $message = sprintf('Invalid discussion reference "%s". Use %s.', $reference, DiscussionReference::RULE);
+        if ($this->debug) {
+            throw new InvalidArgumentException($message);
+        }
+        $this->logger->error('bolt-discussion: ' . $message);
+
+        return false;
     }
 
     /**
@@ -131,7 +177,9 @@ class DiscussionExtension extends AbstractExtension
 
     public function count(string|Stringable $reference): int
     {
-        return $this->comments->countPublished((string) $reference);
+        $reference = (string) $reference;
+
+        return $this->accepts($reference) ? $this->comments->countPublished($reference) : 0;
     }
 
     /**
@@ -141,7 +189,7 @@ class DiscussionExtension extends AbstractExtension
      * @param array<string, mixed> $options
      * @return array<string, mixed>
      */
-    private function jsLabels(array $options, string $locale): array
+    private function jsLabels(array $options): array
     {
         $sources = [
             'empty' => 'Be the first to comment.',
@@ -160,6 +208,9 @@ class DiscussionExtension extends AbstractExtension
             'confirmDelete' => 'Delete this comment?',
             'hideReplies' => 'Hide replies',
             'addReaction' => 'Add reaction',
+            'moreReplies' => 'Show more replies',
+            'newComments' => 'New comments: %count%',
+            'closed' => 'Comments are closed.',
         ];
 
         $labels = array_map(fn (string $source): string => $this->translator->trans($source, [], self::DOMAIN), $sources);
@@ -182,7 +233,7 @@ class DiscussionExtension extends AbstractExtension
 
         // CLDR plural forms for the collapsed reply count; the JS picks one with
         // Intl.PluralRules for the current locale and substitutes %count%.
-        $labels['replyCount'] = $this->replyCountForms($locale);
+        $labels['replyCount'] = $this->countLabel->forms('reply_count');
 
         return $labels;
     }
@@ -199,45 +250,17 @@ class DiscussionExtension extends AbstractExtension
     }
 
     /**
-     * CLDR plural forms (one/few/many/other) for the reply count, taken only
-     * for the categories a locale actually defines (Czech has no "many", etc.).
-     * Reading the catalogue rather than probing each key with trans() avoids
-     * flagging the absent categories as missing translations.
-     *
-     * @return array<string, string>
-     */
-    private function replyCountForms(string $locale): array
-    {
-        if (! $this->translator instanceof TranslatorBagInterface) {
-            return [];
-        }
-
-        $messages = $this->translator->getCatalogue($locale)->all(self::DOMAIN);
-
-        $forms = [];
-        foreach (['one', 'few', 'many', 'other'] as $category) {
-            $key = 'reply_count.' . $category;
-            if (is_string($messages[$key] ?? null)) {
-                $forms[$category] = $messages[$key];
-            }
-        }
-
-        return $forms;
-    }
-
-    /**
      * Shape the flat API payload into roots with replies for the initial
      * server-rendered HTML. JavaScript consumes the original flat payload.
      *
      * @param array<int, array<string, mixed>> $comments
-     * @param array<string, string> $replyCountForms
      * @return array<int, array{
      *     comment: array<string, mixed>,
      *     replies: array<int, array<string, mixed>>,
      *     replyLabel: string
      * }>
      */
-    private function initialThreads(array $comments, string $locale, array $replyCountForms): array
+    private function initialThreads(array $comments): array
     {
         $roots = [];
         $replies = [];
@@ -263,7 +286,8 @@ class DiscussionExtension extends AbstractExtension
 
         foreach ($roots as $id => &$thread) {
             $thread['replies'] = $replies[$id] ?? [];
-            $thread['replyLabel'] = $this->replyCountLabel(count($thread['replies']), $locale, $replyCountForms);
+            $total = $thread['comment']['replyCount'] ?? null;
+            $thread['replyLabel'] = $this->countLabel->replies(is_int($total) ? $total : count($thread['replies']));
         }
         unset($thread);
 
@@ -307,27 +331,5 @@ class DiscussionExtension extends AbstractExtension
         // avatarUrl, when present, is passed through from the DiscussionManager serialization.
 
         return $comment;
-    }
-
-    /**
-     * @param array<string, string> $forms
-     */
-    private function replyCountLabel(int $count, string $locale, array $forms): string
-    {
-        $category = $count === 1 ? 'one' : 'other';
-        if (class_exists(MessageFormatter::class)) {
-            $selected = MessageFormatter::formatMessage(
-                $locale,
-                '{count, plural, one {one} few {few} many {many} other {other}}',
-                ['count' => $count]
-            );
-            if (is_string($selected)) {
-                $category = $selected;
-            }
-        }
-
-        $template = $forms[$category] ?? $forms['other'] ?? '%count% replies';
-
-        return str_replace('%count%', (string) $count, $template);
     }
 }

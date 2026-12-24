@@ -14,6 +14,14 @@
 {% block main %}
     <h1>{{ macro.icon('comments') }} {{ 'Discussions'|trans({}, d_domain) }}</h1>
 
+    {% if pending > 0 %}
+        <p>
+            <a class="btn btn-warning" href="{{ path('bolt_discussion_admin_pending') }}">
+                {{ 'Pending comments'|trans({}, d_domain) }}: {{ pending }}
+            </a>
+        </p>
+    {% endif %}
+
     {% if discussions is empty %}
         <p>{{ 'No comments have been posted yet.'|trans({}, d_domain) }}</p>
     {% else %}
@@ -50,5 +58,7 @@
                 {% endfor %}
             </tbody>
         </table>
+
+        {{ pager(discussions, template = '@bolt/helpers/_pager_bootstrap.html.twig', class = 'justify-content-center') }}
     {% endif %}
 {% endblock main %}

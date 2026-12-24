@@ -4,19 +4,25 @@ declare(strict_types=1);
 
 namespace Bolt\Discussion\Service;
 
-use Bolt\Discussion\Repository\DiscussionCommentRepository;
-use Bolt\Discussion\Repository\DiscussionReactionRepository;
-use DateTimeImmutable;
+use Psr\Cache\CacheItemPoolInterface;
+use Psr\Log\LoggerInterface;
+use Symfony\Component\DependencyInjection\Attribute\Autowire;
+use Symfony\Component\Lock\LockFactory;
+use Symfony\Component\Lock\Store\FlockStore;
+use Symfony\Component\RateLimiter\RateLimiterFactory;
+use Symfony\Component\RateLimiter\Storage\CacheStorage;
 
 /**
- * Lightweight, dependency-free spam heuristics for anonymous submissions.
+ * Lightweight spam heuristics and rate limits for anonymous submissions.
  */
 class SpamChecker
 {
     public function __construct(
         private readonly DiscussionConfig $config,
-        private readonly DiscussionCommentRepository $comments,
-        private readonly DiscussionReactionRepository $reactions,
+        private readonly CacheItemPoolInterface $cache,
+        private readonly LoggerInterface $logger,
+        #[Autowire(param: 'kernel.cache_dir')]
+        private readonly string $cacheDir,
     ) {
     }
 
@@ -29,48 +35,84 @@ class SpamChecker
     }
 
     /**
-     * Whether the body matches the configured spam regex (if any).
+     * Whether the text matches the configured spam regex, or null when the regex cannot answer
+     * that: it is malformed, or gives up on this text.
      */
-    public function matchesSpamRegex(string $body): bool
+    public function matchesSpamRegex(string $text): ?bool
     {
         $pattern = $this->config->spamRegex();
         if ($pattern === '') {
             return false;
         }
 
-        return @preg_match($pattern, $body) === 1;
+        error_clear_last();
+        $result = @preg_match($pattern, $text);
+        if ($result === false) {
+            $this->logger->warning('bolt-discussion: `spam_regex` does not work ({error}); the comment waits for approval.', [
+                'error' => error_get_last()['message'] ?? preg_last_error_msg(),
+            ]);
+
+            return null;
+        }
+
+        return $result === 1;
     }
 
     /**
-     * Whether this hashed IP is currently rate-limited.
+     * Counts an anonymous comment of this visitor. Returns null if it is within the limit, or
+     * the seconds to wait.
+     *
+     * @phpstan-impure
      */
-    public function isRateLimited(?string $ipHash): bool
+    public function commentRetryAfter(?string $visitorKey): ?int
     {
-        $seconds = $this->config->rateLimitSeconds();
-        if ($seconds <= 0 || $ipHash === null) {
-            return false;
-        }
-
-        $since = new DateTimeImmutable(sprintf('-%d seconds', $seconds));
-
-        return $this->comments->hasRecentFromIp($ipHash, $since);
+        return $this->retryAfter('comment', 'fixed_window', 1, $this->config->rateLimitSeconds(), $visitorKey);
     }
 
     /**
-     * Whether this hashed IP has hit the cap on new reactions for the current
-     * window. Anonymous reactions are de-duplicated by a client-supplied token,
-     * so this per-IP cap is what actually prevents reaction-count inflation.
+     * Counts an anonymous reaction request of this visitor, whether it adds or removes one.
+     * Reactions are de-duplicated by a client-supplied token, so this limit is what actually
+     * prevents reaction-count inflation. Returns null if it is within the limit, or the seconds
+     * to wait.
+     *
+     * @phpstan-impure
      */
-    public function isReactionFlooding(?string $ipHash): bool
+    public function reactionRetryAfter(?string $visitorKey): ?int
     {
-        $max = $this->config->reactionRateLimit();
-        $seconds = $this->config->reactionRateLimitSeconds();
-        if ($max <= 0 || $seconds <= 0 || $ipHash === null) {
-            return false;
+        return $this->retryAfter(
+            'reaction',
+            'sliding_window',
+            $this->config->reactionRateLimit(),
+            $this->config->reactionRateLimitSeconds(),
+            $visitorKey
+        );
+    }
+
+    private function retryAfter(string $name, string $policy, int $limit, int $seconds, ?string $visitorKey): ?int
+    {
+        if ($limit <= 0 || $seconds <= 0 || $visitorKey === null) {
+            return null;
         }
 
-        $since = new DateTimeImmutable(sprintf('-%d seconds', $seconds));
+        // Counted under a lock and before anything is stored, so parallel requests can't all
+        // pass. Built here because the limits come from the extension's own configuration.
+        $limiter = (new RateLimiterFactory(
+            [
+                'id' => 'bolt_discussion_' . $name,
+                'policy' => $policy,
+                'limit' => $limit,
+                'interval' => $seconds . ' seconds',
+            ],
+            new CacheStorage($this->cache),
+            new LockFactory(new FlockStore($this->cacheDir . '/bolt-discussion'))
+        ))->create($visitorKey);
 
-        return $this->reactions->countRecentFromIp($ipHash, $since) >= $max;
+        $result = $limiter->consume();
+        if ($result->isAccepted()) {
+            return null;
+        }
+
+        // Rounding can make it a second more than the whole window.
+        return min($seconds, max(1, $result->getRetryAfter()->getTimestamp() - time()));
     }
 }

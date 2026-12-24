@@ -4,8 +4,9 @@ declare(strict_types=1);
 
 namespace Bolt\Discussion\Repository;
 
+use Bolt\Discussion\Entity\DiscussionComment;
 use Bolt\Discussion\Entity\DiscussionReaction;
-use DateTimeImmutable;
+use Bolt\Discussion\Enum\CommentStatus;
 use Doctrine\Bundle\DoctrineBundle\Repository\ServiceEntityRepository;
 use Doctrine\Persistence\ManagerRegistry;
 
@@ -40,19 +41,29 @@ class DiscussionReactionRepository extends ServiceEntityRepository
     }
 
     /**
-     * How many reactions this hashed IP has added since the given time. Used to
-     * cap anonymous reaction additions and so prevent count inflation.
+     * Removes the reactions to deleted comments, which versions before 2.2 kept.
      */
-    public function countRecentFromIp(string $ipHash, DateTimeImmutable $since): int
+    public function purgeDeleted(): void
     {
-        return (int) $this->createQueryBuilder('r')
-            ->select('COUNT(r.id)')
-            ->andWhere('r.ipHash = :ipHash')
-            ->andWhere('r.createdAt >= :since')
-            ->setParameter('ipHash', $ipHash)
-            ->setParameter('since', $since)
+        $this->getEntityManager()
+            ->createQuery('DELETE FROM ' . DiscussionReaction::class . ' r WHERE r.comment IN (SELECT c.id FROM ' . DiscussionComment::class . ' c WHERE c.status = :deleted)')
+            ->setParameter('deleted', CommentStatus::Deleted)
+            ->execute();
+    }
+
+    /**
+     * @return int how many reactions had one
+     */
+    public function clearIpHashes(): int
+    {
+        $cleared = $this->createQueryBuilder('r')
+            ->update()
+            ->set('r.ipHash', 'NULL')
+            ->where('r.ipHash IS NOT NULL')
             ->getQuery()
-            ->getSingleScalarResult();
+            ->execute();
+
+        return is_int($cleared) ? $cleared : 0;
     }
 
     public function findOneFor(int $commentId, string $emoji, string $visitorToken): ?DiscussionReaction

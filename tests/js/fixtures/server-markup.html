@@ -1,0 +1,204 @@
+
+
+
+<div class="bolt-discussion"
+     data-reference="demo"
+     data-list-url="/discussion/api/demo?sig=aa41bd8164559b766502fb12b43901a1"
+     data-reaction-url-template="/discussion/api/comment/__ID__/reaction"
+     data-delete-url-template="/discussion/api/comment/__ID__"
+     data-csrf-token=""
+     data-csrf-token-url="/discussion/api/csrf/token"
+     data-poll-interval="10000"
+     data-reactions-enabled="1"
+     data-reactions="[&quot;\ud83d\udc4d&quot;,&quot;\ud83c\udf89&quot;]"
+     data-replies-enabled="1"
+     data-require-name="1"
+     data-max-length="2000"
+     data-closed="0"
+     data-can-moderate="0"
+     data-locale="cs"
+     data-i18n="{&quot;empty&quot;:&quot;Bu\u010fte prvn\u00ed, kdo p\u0159id\u00e1 koment\u00e1\u0159.&quot;,&quot;loadMore&quot;:&quot;Na\u010d\u00edst dal\u0161\u00ed koment\u00e1\u0159e&quot;,&quot;name&quot;:&quot;Va\u0161e jm\u00e9no&quot;,&quot;replyPlaceholder&quot;:&quot;Napi\u0161te odpov\u011b\u010f\u2026&quot;,&quot;commentPlaceholder&quot;:&quot;Zapojte se do diskuze\u2026&quot;,&quot;post&quot;:&quot;P\u0159idat koment\u00e1\u0159&quot;,&quot;reply&quot;:&quot;Odpov\u011bd\u011bt&quot;,&quot;delete&quot;:&quot;Smazat&quot;,&quot;staff&quot;:&quot;t\u00fdm&quot;,&quot;pending&quot;:&quot;\u010dek\u00e1 na schv\u00e1len\u00ed&quot;,&quot;awaitingModeration&quot;:&quot;D\u011bkujeme! V\u00e1\u0161 koment\u00e1\u0159 \u010dek\u00e1 na schv\u00e1len\u00ed.&quot;,&quot;genericError&quot;:&quot;N\u011bco se pokazilo.&quot;,&quot;networkError&quot;:&quot;Chyba s\u00edt\u011b. Zkuste to pros\u00edm znovu.&quot;,&quot;confirmDelete&quot;:&quot;Smazat tento koment\u00e1\u0159?&quot;,&quot;hideReplies&quot;:&quot;Skr\u00fdt odpov\u011bdi&quot;,&quot;addReaction&quot;:&quot;P\u0159idat reakci&quot;,&quot;moreReplies&quot;:&quot;Zobrazit dal\u0161\u00ed odpov\u011bdi&quot;,&quot;newComments&quot;:&quot;Nov\u00e9 koment\u00e1\u0159e: %count%&quot;,&quot;closed&quot;:&quot;Koment\u00e1\u0159e jsou uzav\u0159en\u00e9.&quot;,&quot;replyCount&quot;:{&quot;one&quot;:&quot;%count% odpov\u011b\u010f&quot;,&quot;few&quot;:&quot;%count% odpov\u011bdi&quot;,&quot;other&quot;:&quot;%count% odpov\u011bd\u00ed&quot;}}">
+    <h2 class="bolt-discussion__title">Diskuse</h2>
+            <form class="bolt-discussion__form" data-bd-composer>
+            <div class="bolt-discussion__form-fields">
+                                    <input class="bolt-discussion__input"
+                           type="text"
+                           placeholder="Vaše jméno"
+                           aria-label="Vaše jméno"
+                           autocomplete="name"
+                           data-bd-name
+                           required>
+                                <textarea class="bolt-discussion__textarea"
+                          placeholder="Zapojte se do diskuze…"
+                          aria-label="Zapojte se do diskuze…"
+                          maxlength="2000"
+                          rows="3"
+                          required
+                          data-bd-body></textarea>
+            </div>
+            <input class="bolt-discussion__honeypot"
+                   type="text"
+                   name="website"
+                   tabindex="-1"
+                   autocomplete="off"
+                   aria-hidden="true"
+                   data-bd-honeypot>
+            <div class="bolt-discussion__error" role="alert" hidden data-bd-error></div>
+            <div class="bolt-discussion__form-footer">
+                <button class="bolt-discussion__btn bolt-discussion__btn--primary"
+                        type="submit"
+                        data-bd-submit>Přidat komentář</button>
+            </div>
+        </form>
+    
+    <div class="bolt-discussion__list" data-bd-list>
+                                <article class="bolt-discussion__comment"
+             data-id="1">
+        <div class="bolt-discussion__row">
+            <span class="bolt-discussion__avatar"
+                  style="--bd-avatar-hue: 259"                  aria-hidden="true">
+                                    🦊F
+                            </span>
+            <div class="bolt-discussion__main">
+                <div class="bolt-discussion__meta">
+                    <span class="bolt-discussion__author">🦊 Fox</span>
+                                                            <time class="bolt-discussion__time"
+                          datetime="2026-06-23T10:00:00+00:00"
+                          title="2026-06-23T10:00:00+00:00">2026-06-23 10:00</time>
+                </div>
+
+                <div class="bolt-discussion__body">First line<br />
+Second line</div>
+
+                <div class="bolt-discussion__toolbar">
+                                            <div class="bolt-discussion__reactions">
+                                                                                                <button class="bolt-discussion__reaction"
+                                            type="button"
+                                            aria-pressed="false"
+                                            data-bd-comment-id="1"
+                                            data-bd-reaction="👍">
+                                        <span class="bolt-discussion__reaction-emoji">👍</span>
+                                        <span class="bolt-discussion__reaction-count">1</span>
+                                    </button>
+                                                                                                                                <button class="bolt-discussion__reaction"
+                                            type="button"
+                                            aria-pressed="false"
+                                            data-bd-comment-id="1"
+                                            data-bd-reaction="🎉">
+                                        <span class="bolt-discussion__reaction-emoji">🎉</span>
+                                        <span class="bolt-discussion__reaction-count">1</span>
+                                    </button>
+                                                            
+                            <div class="bolt-discussion__react-add">
+                                                                <button class="bolt-discussion__react-add-btn"
+                                        type="button"
+                                        aria-label="Přidat reakci"
+                                        aria-haspopup="true"
+                                        aria-expanded="false"
+                                        data-bd-picker>
+                                            <span class="bolt-discussion__icon " aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+             stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M8.5 14.5s1.3 2 3.5 2 3.5-2 3.5-2"/><line x1="9" y1="9.5" x2="9.01" y2="9.5"/><line x1="15" y1="9.5" x2="15.01" y2="9.5"/></svg>
+    </span>
+
+                                </button>
+                            </div>
+                        </div>
+                    
+                                            <button class="bolt-discussion__action"
+                                type="button"
+                                data-bd-reply="1">
+                                    <span class="bolt-discussion__icon bolt-discussion__action-icon" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+             stroke-linecap="round" stroke-linejoin="round"><path d="M9 17l-5-5 5-5"/><path d="M4 12h11a5 5 0 0 1 5 5v1"/></svg>
+    </span>
+
+                            Odpovědět
+                        </button>
+                    
+                                    </div>
+            </div>
+        </div>
+
+                    <button class="bolt-discussion__replies-toggle"
+                    type="button"
+                    aria-expanded="false"
+                    data-bd-replies-toggle="1"
+                    data-bd-reply-count="1">
+                        <span class="bolt-discussion__icon bolt-discussion__replies-chevron" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+             stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6-6 6"/></svg>
+    </span>
+
+                <span class="bolt-discussion__replies-label">1 odpověď</span>
+            </button>
+        
+        <div class="bolt-discussion__replies" hidden>
+                                        <article class="bolt-discussion__comment bolt-discussion__comment--reply"
+             data-id="2">
+        <div class="bolt-discussion__row">
+            <span class="bolt-discussion__avatar"
+                  style="--bd-avatar-hue: 80"                  aria-hidden="true">
+                                    ŽO
+                            </span>
+            <div class="bolt-discussion__main">
+                <div class="bolt-discussion__meta">
+                    <span class="bolt-discussion__author">Žofie</span>
+                                                            <time class="bolt-discussion__time"
+                          datetime="2026-06-23T10:00:00+00:00"
+                          title="2026-06-23T10:00:00+00:00">2026-06-23 10:00</time>
+                </div>
+
+                <div class="bolt-discussion__body">A reply</div>
+
+                <div class="bolt-discussion__toolbar">
+                                            <div class="bolt-discussion__reactions">
+                            
+                            <div class="bolt-discussion__react-add">
+                                                                <button class="bolt-discussion__react-add-btn"
+                                        type="button"
+                                        aria-label="Přidat reakci"
+                                        aria-haspopup="true"
+                                        aria-expanded="false"
+                                        data-bd-picker>
+                                            <span class="bolt-discussion__icon " aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+             stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M8.5 14.5s1.3 2 3.5 2 3.5-2 3.5-2"/><line x1="9" y1="9.5" x2="9.01" y2="9.5"/><line x1="15" y1="9.5" x2="15.01" y2="9.5"/></svg>
+    </span>
+
+                                </button>
+                            </div>
+                        </div>
+                    
+                    
+                                    </div>
+            </div>
+        </div>
+
+        
+        <div class="bolt-discussion__replies">
+                    </div>
+    </article>
+
+                    </div>
+    </article>
+
+            </div>
+
+    <div class="bolt-discussion__empty" data-bd-empty hidden>
+                <span class="bolt-discussion__icon bolt-discussion__empty-icon" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+             stroke-linecap="round" stroke-linejoin="round"><path d="M21 11.5a8.5 8.5 0 0 1-12.3 7.6L3 21l1.9-5.7A8.5 8.5 0 1 1 21 11.5z"/></svg>
+    </span>
+
+        <p class="bolt-discussion__empty-text">Buďte první, kdo přidá komentář.</p>
+    </div>
+
+    <button class="bolt-discussion__more"
+            type="button"
+            data-bd-more
+            hidden>Načíst další komentáře</button>
+
+    <script type="application/json" data-bd-initial>{"comments":[{"id":1,"parentId":null,"author":"\ud83e\udd8a Fox","authenticated":false,"body":"First line\nSecond line","status":"published","createdAt":"2026-06-23T10:00:00+00:00","reactions":[{"emoji":"\ud83d\udc4d","count":1,"mine":false},{"emoji":"\ud83c\udf89","count":1,"mine":false}],"replyCount":1,"moreRepliesAfter":null},{"id":2,"parentId":1,"author":"\u017dofie","authenticated":false,"body":"A reply","status":"published","createdAt":"2026-06-23T10:00:00+00:00","reactions":[]}],"lastId":2,"cursor":"1782208858.0","hasMore":false,"nextBefore":1,"serverTime":"2026-06-23T10:01:00+00:00","canModerate":false}</script>
+    <noscript>Pro zobrazení komentářů je potřeba povolit JavaScript.</noscript>
+</div>

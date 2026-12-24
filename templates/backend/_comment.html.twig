@@ -1,0 +1,79 @@
+{# One comment in the moderation screens. #}
+
+{% macro reactions(comment, reactions) %}
+    {% set summary = reactions[comment.id] ?? {} %}
+    {% if summary is not empty %}
+        <div class="d-flex flex-wrap justify-content-end" style="gap: .25rem;">
+            {% for emoji, data in summary %}
+                <span class="bd-badge bd-badge--light" title="{{ 'Add reaction'|trans({}, 'bolt_discussion') }}">
+                    <span aria-hidden="true">{{ emoji }}</span> {{ data.count }}
+                </span>
+            {% endfor %}
+        </div>
+    {% endif %}
+{% endmacro %}
+
+{# `return`: where to go afterwards, 'pending' or '' for the discussion. #}
+{% macro actions(comment, reference, return = '') %}
+    {% set d_domain = 'bolt_discussion' %}
+    {% if comment.status.value != 'deleted' %}
+        <form method="post" class="d-inline"
+              action="{{ path('bolt_discussion_admin_action', { id: comment.id, action: 'delete' }) }}"
+              onsubmit="return confirm('{{ 'Delete this comment?'|trans({}, d_domain)|e('js') }}');">
+            <input type="hidden" name="_token" value="{{ csrf_token('bolt_discussion_admin') }}">
+            <input type="hidden" name="reference" value="{{ reference }}">
+            {% if return %}<input type="hidden" name="return" value="{{ return }}">{% endif %}
+            <button class="btn btn-sm btn-outline-danger">{{ 'Delete'|trans({}, d_domain) }}</button>
+        </form>
+    {% endif %}
+    {% if comment.status.value in ['pending', 'spam'] %}
+        <form method="post" class="d-inline"
+              action="{{ path('bolt_discussion_admin_action', { id: comment.id, action: 'restore' }) }}">
+            <input type="hidden" name="_token" value="{{ csrf_token('bolt_discussion_admin') }}">
+            <input type="hidden" name="reference" value="{{ reference }}">
+            {% if return %}<input type="hidden" name="return" value="{{ return }}">{% endif %}
+            <button class="btn btn-sm btn-outline-success">{{ (comment.status.value == 'spam' ? 'Not spam' : 'Approve')|trans({}, d_domain) }}</button>
+        </form>
+    {% endif %}
+    {% if comment.status.value != 'spam' %}
+        <form method="post" class="d-inline"
+              action="{{ path('bolt_discussion_admin_action', { id: comment.id, action: 'spam' }) }}">
+            <input type="hidden" name="_token" value="{{ csrf_token('bolt_discussion_admin') }}">
+            <input type="hidden" name="reference" value="{{ reference }}">
+            {% if return %}<input type="hidden" name="return" value="{{ return }}">{% endif %}
+            <button class="btn btn-sm btn-outline-secondary">{{ 'Mark spam'|trans({}, d_domain) }}</button>
+        </form>
+    {% endif %}
+{% endmacro %}
+
+{% macro comment_card(comment, reactions, reference, isReply, isOrphan, return = '') %}
+    {% import _self as admin %}
+    {% set d_domain = 'bolt_discussion' %}
+
+    <div class="card {{ isReply ? 'mb-2 border-left' : 'mb-3 shadow-sm border-0' }}"
+         style="{{ isReply ? 'border-left: 3px solid #6c757d !important;' : 'border-top: 4px solid #2f80ed;' }}">
+        <div class="card-body {{ isReply ? 'py-2' : 'py-3' }}">
+            <div class="d-flex justify-content-between align-items-start" style="gap: 1rem;">
+                <div class="min-w-0">
+                    <div class="d-flex flex-wrap align-items-center" style="gap: .35rem;">
+                        <strong class="{{ isReply ? '' : 'h5 mb-0' }}">{{ comment.authorName }}</strong>
+                        {% if comment.author %}<span class="bd-badge bd-badge--info">{{ 'user'|trans({}, d_domain) }}</span>{% endif %}
+                        {% if isReply %}<span class="bd-badge bd-badge--light">{{ 'reply'|trans({}, d_domain) }}</span>{% endif %}
+                        {% if isOrphan %}<span class="bd-badge bd-badge--secondary">{{ 'reply'|trans({}, d_domain) }}</span>{% endif %}
+                        <span class="bd-badge bd-badge--{{ comment.status.value == 'published' ? 'success' : (comment.status.value == 'pending' ? 'warning' : 'secondary') }}">
+                            {{ comment.status.label|trans({}, d_domain) }}
+                        </span>
+                    </div>
+                    <small class="text-muted">{{ comment.createdAt|date('Y-m-d H:i') }}</small>
+                </div>
+                {{ admin.reactions(comment, reactions) }}
+            </div>
+
+            <div class="mt-2 {{ isReply ? '' : 'lead' }}" style="{{ isReply ? '' : 'font-size: 1rem;' }}">{{ comment.body|nl2br }}</div>
+
+            <div class="mt-3 d-flex flex-wrap" style="gap: .35rem;">
+                {{ admin.actions(comment, reference, return) }}
+            </div>
+        </div>
+    </div>
+{% endmacro %}

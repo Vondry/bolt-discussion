@@ -7,6 +7,7 @@ namespace Bolt\Discussion\Tests\Service;
 use Bolt\Discussion\Entity\DiscussionComment;
 use Bolt\Discussion\Entity\DiscussionReaction;
 use Bolt\Discussion\Enum\CommentStatus;
+use Bolt\Discussion\Exception\RateLimitException;
 use Bolt\Discussion\Exception\ValidationException;
 use Bolt\Discussion\Repository\DiscussionCommentRepository;
 use Bolt\Discussion\Repository\DiscussionReactionRepository;
@@ -19,7 +20,7 @@ use Bolt\Utils\ThumbnailHelper;
 use Doctrine\DBAL\Driver\Exception;
 use Doctrine\DBAL\Exception\UniqueConstraintViolationException;
 use Doctrine\ORM\EntityManagerInterface;
-use PHPUnit\Framework\MockObject\MockObject;
+use PHPUnit\Framework\MockObject\Stub;
 use PHPUnit\Framework\TestCase;
 use ReflectionProperty;
 use Symfony\Component\HttpFoundation\Request;
@@ -30,24 +31,23 @@ use Symfony\Component\HttpFoundation\Request;
  */
 class DiscussionManagerTest extends TestCase
 {
-    private EntityManagerInterface&MockObject $em;
-    private DiscussionCommentRepository&MockObject $comments;
-    private DiscussionReactionRepository&MockObject $reactions;
-    private DiscussionConfig&MockObject $config;
-    private SpamChecker&MockObject $spamChecker;
-    private VisitorTokenProvider&MockObject $visitor;
-    private ThumbnailHelper&MockObject $thumbnails;
-    private DiscussionManager $manager;
+    private EntityManagerInterface&Stub $em;
+    private DiscussionCommentRepository&Stub $comments;
+    private DiscussionReactionRepository&Stub $reactions;
+    private DiscussionConfig&Stub $config;
+    private SpamChecker&Stub $spamChecker;
+    private VisitorTokenProvider&Stub $visitor;
+    private ThumbnailHelper&Stub $thumbnails;
 
     protected function setUp(): void
     {
-        $this->em = $this->createMock(EntityManagerInterface::class);
-        $this->comments = $this->createMock(DiscussionCommentRepository::class);
-        $this->reactions = $this->createMock(DiscussionReactionRepository::class);
-        $this->config = $this->createMock(DiscussionConfig::class);
-        $this->spamChecker = $this->createMock(SpamChecker::class);
-        $this->visitor = $this->createMock(VisitorTokenProvider::class);
-        $this->thumbnails = $this->createMock(ThumbnailHelper::class);
+        $this->em = self::createStub(EntityManagerInterface::class);
+        $this->comments = self::createStub(DiscussionCommentRepository::class);
+        $this->reactions = self::createStub(DiscussionReactionRepository::class);
+        $this->config = self::createStub(DiscussionConfig::class);
+        $this->spamChecker = self::createStub(SpamChecker::class);
+        $this->visitor = self::createStub(VisitorTokenProvider::class);
+        $this->thumbnails = self::createStub(ThumbnailHelper::class);
 
         // Sensible defaults; individual tests override as needed.
         $this->config->method('maxLength')->willReturn(2000);
@@ -58,12 +58,16 @@ class DiscussionManagerTest extends TestCase
         $this->config->method('isAllowedReaction')->willReturnCallback(
             static fn (string $e): bool => in_array($e, ['👍', '❤️'], true)
         );
+        $this->config->method('reactions')->willReturn(['👍', '❤️']);
         $this->config->method('pageSize')->willReturn(10);
         $this->config->method('clampPageSize')->willReturnCallback(
             static fn (int $n): int => $n < 1 ? 10 : min($n, 100)
         );
+    }
 
-        $this->manager = new DiscussionManager(
+    private function manager(): DiscussionManager
+    {
+        return new DiscussionManager(
             $this->em,
             $this->comments,
             $this->reactions,
@@ -85,13 +89,13 @@ class DiscussionManagerTest extends TestCase
         $this->visitor->method('getUser')->willReturn(null);
 
         $this->expectException(ValidationException::class);
-        $this->manager->createComment('demo', ['body' => '   ', 'authorName' => 'Jo'], $this->request());
+        $this->manager()->createComment('demo', ['body' => '   ', 'authorName' => 'Jo'], $this->request());
     }
 
     public function testTooLongBodyIsRejected(): void
     {
         $this->visitor->method('getUser')->willReturn(null);
-        $this->config = $this->createMock(DiscussionConfig::class);
+        $this->config = self::createStub(DiscussionConfig::class);
 
         $manager = new DiscussionManager($this->em, $this->comments, $this->reactions, $this->config, $this->spamChecker, $this->visitor, $this->thumbnails, 'test-ip-hash-key');
         $this->config->method('maxLength')->willReturn(5);
@@ -106,26 +110,30 @@ class DiscussionManagerTest extends TestCase
 
         $this->expectException(ValidationException::class);
         $this->expectExceptionMessage('name');
-        $this->manager->createComment('demo', ['body' => 'Hello', 'authorName' => ''], $this->request());
+        $this->manager()->createComment('demo', ['body' => 'Hello', 'authorName' => ''], $this->request());
     }
 
     public function testInvalidReferenceIsRejectedBeforePersistence(): void
     {
-        $this->em->expects(self::never())->method('persist');
+        $em = $this->createMock(EntityManagerInterface::class);
+        $this->em = $em;
+        $em->expects(self::never())->method('persist');
 
         $this->expectException(ValidationException::class);
         $this->expectExceptionMessage('reference');
-        $this->manager->createComment(str_repeat('a', 192), ['body' => 'Hello', 'authorName' => 'Jo'], $this->request());
+        $this->manager()->createComment(str_repeat('a', 192), ['body' => 'Hello', 'authorName' => 'Jo'], $this->request());
     }
 
     public function testMalformedHoneypotFieldIsRejectedBeforePersistence(): void
     {
+        $em = $this->createMock(EntityManagerInterface::class);
+        $this->em = $em;
         $this->visitor->method('getUser')->willReturn(null);
-        $this->em->expects(self::never())->method('persist');
+        $em->expects(self::never())->method('persist');
 
         $this->expectException(ValidationException::class);
         $this->expectExceptionMessage('Invalid comment request.');
-        $this->manager->createComment('demo', [
+        $this->manager()->createComment('demo', [
             'body' => 'Hello',
             'authorName' => 'Jo',
             'website' => ['https://spam.example'],
@@ -134,14 +142,18 @@ class DiscussionManagerTest extends TestCase
 
     public function testMalformedParentIdIsRejectedBeforePersistence(): void
     {
+        $em = $this->createMock(EntityManagerInterface::class);
+        $this->em = $em;
+        $comments = $this->createMock(DiscussionCommentRepository::class);
+        $this->comments = $comments;
         $this->visitor->method('getUser')->willReturn(null);
         $this->spamChecker->method('isHoneypotTripped')->willReturn(false);
-        $this->comments->expects(self::never())->method('find');
-        $this->em->expects(self::never())->method('persist');
+        $comments->expects(self::never())->method('find');
+        $em->expects(self::never())->method('persist');
 
         $this->expectException(ValidationException::class);
         $this->expectExceptionMessage('Invalid comment request.');
-        $this->manager->createComment('demo', [
+        $this->manager()->createComment('demo', [
             'body' => 'Hello',
             'authorName' => 'Jo',
             'parentId' => ['1'],
@@ -150,14 +162,18 @@ class DiscussionManagerTest extends TestCase
 
     public function testNonNumericParentIdIsRejectedBeforeLookup(): void
     {
+        $em = $this->createMock(EntityManagerInterface::class);
+        $this->em = $em;
+        $comments = $this->createMock(DiscussionCommentRepository::class);
+        $this->comments = $comments;
         $this->visitor->method('getUser')->willReturn(null);
         $this->spamChecker->method('isHoneypotTripped')->willReturn(false);
-        $this->comments->expects(self::never())->method('find');
-        $this->em->expects(self::never())->method('persist');
+        $comments->expects(self::never())->method('find');
+        $em->expects(self::never())->method('persist');
 
         $this->expectException(ValidationException::class);
         $this->expectExceptionMessage('replying to no longer exists');
-        $this->manager->createComment('demo', [
+        $this->manager()->createComment('demo', [
             'body' => 'Hello',
             'authorName' => 'Jo',
             'parentId' => 'abc',
@@ -166,17 +182,18 @@ class DiscussionManagerTest extends TestCase
 
     public function testAnonymousAutoModerationPublishesImmediately(): void
     {
+        $em = $this->createMock(EntityManagerInterface::class);
+        $this->em = $em;
         $this->visitor->method('getUser')->willReturn(null);
         $this->spamChecker->method('isHoneypotTripped')->willReturn(false);
         $this->spamChecker->method('matchesSpamRegex')->willReturn(false);
-        $this->spamChecker->method('isRateLimited')->willReturn(false);
-        $expectedIpHash = hash_hmac('sha256', 'bolt-discussion|203.0.113.5', 'test-ip-hash-key');
-        $this->em->expects(self::once())->method('persist')->with(
-            self::callback(static fn (DiscussionComment $comment): bool => $comment->getIpHash() === $expectedIpHash)
+        $this->spamChecker->method('commentRetryAfter')->willReturn(null);
+        $em->expects(self::once())->method('persist')->with(
+            self::isInstanceOf(DiscussionComment::class)
         );
-        $this->em->expects(self::once())->method('flush');
+        $em->expects(self::once())->method('flush');
 
-        $result = $this->manager->createComment('demo', ['body' => 'Hello', 'authorName' => 'Jo'], $this->request());
+        $result = $this->manager()->createComment('demo', ['body' => 'Hello', 'authorName' => 'Jo'], $this->request());
 
         self::assertSame('published', $result['status']);
         self::assertNotNull($result['comment']);
@@ -185,7 +202,7 @@ class DiscussionManagerTest extends TestCase
 
     public function testAnonymousWithoutRequiredNameUsesFallbackName(): void
     {
-        $config = $this->createMock(DiscussionConfig::class);
+        $config = self::createStub(DiscussionConfig::class);
         $config->method('maxLength')->willReturn(2000);
         $config->method('requireName')->willReturn(false);
         $config->method('isQueueModeration')->willReturn(false);
@@ -194,7 +211,7 @@ class DiscussionManagerTest extends TestCase
         $this->visitor->method('getUser')->willReturn(null);
         $this->spamChecker->method('isHoneypotTripped')->willReturn(false);
         $this->spamChecker->method('matchesSpamRegex')->willReturn(false);
-        $this->spamChecker->method('isRateLimited')->willReturn(false);
+        $this->spamChecker->method('commentRetryAfter')->willReturn(null);
 
         $result = $manager->createComment('demo', ['body' => 'Hello', 'authorName' => ''], $this->request());
 
@@ -204,24 +221,28 @@ class DiscussionManagerTest extends TestCase
 
     public function testCreateCommentAcceptsBooleanScalarInputAndMissingClientIp(): void
     {
+        $spamChecker = $this->createMock(SpamChecker::class);
+        $this->spamChecker = $spamChecker;
+        $em = $this->createMock(EntityManagerInterface::class);
+        $this->em = $em;
         $this->visitor->method('getUser')->willReturn(null);
-        $this->spamChecker->method('isHoneypotTripped')->willReturn(false);
-        $this->spamChecker->method('matchesSpamRegex')->willReturn(false);
-        $this->spamChecker->method('isRateLimited')->with(null)->willReturn(false);
-        $this->em->expects(self::once())->method('persist')->with(
-            self::callback(static fn (DiscussionComment $comment): bool => $comment->getBody() === '1' && $comment->getIpHash() === null)
+        $spamChecker->method('isHoneypotTripped')->willReturn(false);
+        $spamChecker->method('matchesSpamRegex')->willReturn(false);
+        $spamChecker->expects(self::atLeastOnce())->method('commentRetryAfter')->with(null)->willReturn(null);
+        $em->expects(self::once())->method('persist')->with(
+            self::callback(static fn (DiscussionComment $comment): bool => $comment->getBody() === '1')
         );
 
         $request = Request::create('/discussion/api/demo', 'POST', server: []);
         $request->server->remove('REMOTE_ADDR');
-        $result = $this->manager->createComment('demo', ['body' => true, 'authorName' => 'Jo'], $request);
+        $result = $this->manager()->createComment('demo', ['body' => true, 'authorName' => 'Jo'], $request);
 
         self::assertSame('published', $result['status']);
     }
 
     public function testAnonymousQueueModerationProducesPending(): void
     {
-        $config = $this->createMock(DiscussionConfig::class);
+        $config = self::createStub(DiscussionConfig::class);
         $config->method('maxLength')->willReturn(2000);
         $config->method('requireName')->willReturn(true);
         $config->method('isQueueModeration')->willReturn(true);
@@ -230,7 +251,7 @@ class DiscussionManagerTest extends TestCase
         $this->visitor->method('getUser')->willReturn(null);
         $this->spamChecker->method('isHoneypotTripped')->willReturn(false);
         $this->spamChecker->method('matchesSpamRegex')->willReturn(false);
-        $this->spamChecker->method('isRateLimited')->willReturn(false);
+        $this->spamChecker->method('commentRetryAfter')->willReturn(null);
 
         $result = $manager->createComment('demo', ['body' => 'Hello', 'authorName' => 'Jo'], $this->request());
 
@@ -239,12 +260,12 @@ class DiscussionManagerTest extends TestCase
 
     public function testLoggedInUserAlwaysPublishesEvenInQueueMode(): void
     {
-        $config = $this->createMock(DiscussionConfig::class);
+        $config = self::createStub(DiscussionConfig::class);
         $config->method('maxLength')->willReturn(2000);
         $config->method('isQueueModeration')->willReturn(true);
         $manager = new DiscussionManager($this->em, $this->comments, $this->reactions, $config, $this->spamChecker, $this->visitor, $this->thumbnails, 'test-ip-hash-key');
 
-        $user = $this->createMock(User::class);
+        $user = self::createStub(User::class);
         $user->method('getId')->willReturn(7);
         $user->method('getDisplayName')->willReturn('Admin');
         $this->visitor->method('getUser')->willReturn($user);
@@ -261,13 +282,15 @@ class DiscussionManagerTest extends TestCase
 
     public function testHoneypotIsDroppedWithoutPersisting(): void
     {
+        $em = $this->createMock(EntityManagerInterface::class);
+        $this->em = $em;
         $this->visitor->method('getUser')->willReturn(null);
         $this->spamChecker->method('isHoneypotTripped')->willReturn(true);
         // Honeypot trips must never reach the database (anti-flooding).
-        $this->em->expects(self::never())->method('persist');
-        $this->em->expects(self::never())->method('flush');
+        $em->expects(self::never())->method('persist');
+        $em->expects(self::never())->method('flush');
 
-        $result = $this->manager->createComment('demo', ['body' => 'buy now', 'authorName' => 'Bot', 'website' => 'http://x'], $this->request());
+        $result = $this->manager()->createComment('demo', ['body' => 'buy now', 'authorName' => 'Bot', 'website' => 'http://x'], $this->request());
 
         // Looks like a success to the bot, but nothing was stored or returned.
         self::assertSame('published', $result['status']);
@@ -276,13 +299,15 @@ class DiscussionManagerTest extends TestCase
 
     public function testRegexSpamIsStoredButNeverReturned(): void
     {
+        $em = $this->createMock(EntityManagerInterface::class);
+        $this->em = $em;
         $this->visitor->method('getUser')->willReturn(null);
         $this->spamChecker->method('isHoneypotTripped')->willReturn(false);
-        $this->spamChecker->method('isRateLimited')->willReturn(false);
+        $this->spamChecker->method('commentRetryAfter')->willReturn(null);
         $this->spamChecker->method('matchesSpamRegex')->willReturn(true);
-        $this->em->expects(self::once())->method('persist');
+        $em->expects(self::once())->method('persist');
 
-        $result = $this->manager->createComment('demo', ['body' => 'spammy', 'authorName' => 'Bot'], $this->request());
+        $result = $this->manager()->createComment('demo', ['body' => 'spammy', 'authorName' => 'Bot'], $this->request());
 
         self::assertSame('spam', $result['status']);
         self::assertNull($result['comment'], 'Spam must not be echoed back to the client.');
@@ -290,81 +315,93 @@ class DiscussionManagerTest extends TestCase
 
     public function testRegexSpamIsAlsoRateLimited(): void
     {
+        $em = $this->createMock(EntityManagerInterface::class);
+        $this->em = $em;
         $this->visitor->method('getUser')->willReturn(null);
         $this->spamChecker->method('isHoneypotTripped')->willReturn(false);
         $this->spamChecker->method('matchesSpamRegex')->willReturn(true);
-        $this->spamChecker->method('isRateLimited')->willReturn(true);
-        $this->em->expects(self::never())->method('persist');
+        $this->spamChecker->method('commentRetryAfter')->willReturn(7);
+        $em->expects(self::never())->method('persist');
 
         $this->expectException(ValidationException::class);
-        $this->manager->createComment('demo', ['body' => 'spammy', 'authorName' => 'Bot'], $this->request());
+        $this->manager()->createComment('demo', ['body' => 'spammy', 'authorName' => 'Bot'], $this->request());
     }
 
     public function testRateLimitedAnonymousIsRejected(): void
     {
+        $em = $this->createMock(EntityManagerInterface::class);
+        $this->em = $em;
         $this->visitor->method('getUser')->willReturn(null);
         $this->spamChecker->method('isHoneypotTripped')->willReturn(false);
         $this->spamChecker->method('matchesSpamRegex')->willReturn(false);
-        $this->spamChecker->method('isRateLimited')->willReturn(true);
-        $this->em->expects(self::never())->method('persist');
+        $this->spamChecker->method('commentRetryAfter')->willReturn(7);
+        $em->expects(self::never())->method('persist');
 
         $this->expectException(ValidationException::class);
-        $this->manager->createComment('demo', ['body' => 'Hello', 'authorName' => 'Jo'], $this->request());
+        $this->manager()->createComment('demo', ['body' => 'Hello', 'authorName' => 'Jo'], $this->request());
     }
 
     public function testReplyToRootIsAccepted(): void
     {
+        $comments = $this->createMock(DiscussionCommentRepository::class);
+        $this->comments = $comments;
         $root = (new DiscussionComment())->setReference('demo')->setStatus(CommentStatus::Published);
-        $this->comments->method('find')->with(1)->willReturn($root);
+        $comments->expects(self::atLeastOnce())->method('find')->with(1)->willReturn($root);
         $this->visitor->method('getUser')->willReturn(null);
         $this->spamChecker->method('isHoneypotTripped')->willReturn(false);
         $this->spamChecker->method('matchesSpamRegex')->willReturn(false);
-        $this->spamChecker->method('isRateLimited')->willReturn(false);
+        $this->spamChecker->method('commentRetryAfter')->willReturn(null);
 
-        $result = $this->manager->createComment('demo', ['body' => 'A reply', 'authorName' => 'Jo', 'parentId' => 1], $this->request());
+        $result = $this->manager()->createComment('demo', ['body' => 'A reply', 'authorName' => 'Jo', 'parentId' => 1], $this->request());
 
         self::assertSame('published', $result['status']);
     }
 
     public function testReplyWithBlankParentIdIsTreatedAsRootComment(): void
     {
-        $this->comments->expects(self::never())->method('find');
+        $comments = $this->createMock(DiscussionCommentRepository::class);
+        $this->comments = $comments;
+        $comments->expects(self::never())->method('find');
         $this->visitor->method('getUser')->willReturn(null);
         $this->spamChecker->method('isHoneypotTripped')->willReturn(false);
         $this->spamChecker->method('matchesSpamRegex')->willReturn(false);
-        $this->spamChecker->method('isRateLimited')->willReturn(false);
+        $this->spamChecker->method('commentRetryAfter')->willReturn(null);
 
-        $result = $this->manager->createComment('demo', ['body' => 'A root', 'authorName' => 'Jo', 'parentId' => ' 0 '], $this->request());
+        $result = $this->manager()->createComment('demo', ['body' => 'A root', 'authorName' => 'Jo', 'parentId' => ' 0 '], $this->request());
 
         self::assertSame('published', $result['status']);
     }
 
     public function testNegativeParentIdIsTreatedAsRootComment(): void
     {
-        $this->comments->expects(self::never())->method('find');
+        $comments = $this->createMock(DiscussionCommentRepository::class);
+        $this->comments = $comments;
+        $comments->expects(self::never())->method('find');
         $this->visitor->method('getUser')->willReturn(null);
         $this->spamChecker->method('isHoneypotTripped')->willReturn(false);
         $this->spamChecker->method('matchesSpamRegex')->willReturn(false);
-        $this->spamChecker->method('isRateLimited')->willReturn(false);
+        $this->spamChecker->method('commentRetryAfter')->willReturn(null);
 
-        $result = $this->manager->createComment('demo', ['body' => 'A root', 'authorName' => 'Jo', 'parentId' => -1], $this->request());
+        $result = $this->manager()->createComment('demo', ['body' => 'A root', 'authorName' => 'Jo', 'parentId' => -1], $this->request());
 
         self::assertSame('published', $result['status']);
     }
 
     public function testReplyIsRejectedWhenRepliesAreDisabled(): void
     {
+        $comments = $this->createMock(DiscussionCommentRepository::class);
+        $this->comments = $comments;
         $root = (new DiscussionComment())->setReference('demo')->setStatus(CommentStatus::Published);
         $this->visitor->method('getUser')->willReturn(null);
         $this->spamChecker->method('isHoneypotTripped')->willReturn(false);
 
-        $config = $this->createMock(DiscussionConfig::class);
+        $config = self::createStub(DiscussionConfig::class);
         $config->method('maxLength')->willReturn(2000);
         $config->method('requireName')->willReturn(true);
         $config->method('repliesEnabled')->willReturn(false);
         $manager = new DiscussionManager($this->em, $this->comments, $this->reactions, $config, $this->spamChecker, $this->visitor, $this->thumbnails, 'test-ip-hash-key');
 
-        $this->comments->expects(self::never())->method('find')->with($root);
+        $comments->expects(self::never())->method('find')->with($root);
 
         $this->expectException(ValidationException::class);
         $this->expectExceptionMessage('Replies are disabled.');
@@ -373,53 +410,60 @@ class DiscussionManagerTest extends TestCase
 
     public function testReplyToPendingCommentIsRejected(): void
     {
+        $comments = $this->createMock(DiscussionCommentRepository::class);
+        $this->comments = $comments;
         $root = (new DiscussionComment())->setReference('demo')->setStatus(CommentStatus::Pending);
-        $this->comments->method('find')->with(1)->willReturn($root);
+        $comments->expects(self::atLeastOnce())->method('find')->with(1)->willReturn($root);
         $this->visitor->method('getUser')->willReturn(null);
         $this->spamChecker->method('isHoneypotTripped')->willReturn(false);
 
         $this->expectException(ValidationException::class);
         $this->expectExceptionMessage('You cannot reply');
-        $this->manager->createComment('demo', ['body' => 'A reply', 'authorName' => 'Jo', 'parentId' => 1], $this->request());
+        $this->manager()->createComment('demo', ['body' => 'A reply', 'authorName' => 'Jo', 'parentId' => 1], $this->request());
     }
 
     public function testNestedReplyIsRejected(): void
     {
+        $comments = $this->createMock(DiscussionCommentRepository::class);
+        $this->comments = $comments;
         $root = (new DiscussionComment())->setReference('demo')->setStatus(CommentStatus::Published);
         $reply = (new DiscussionComment())->setReference('demo')->setStatus(CommentStatus::Published)->setParent($root);
-        $this->comments->method('find')->with(2)->willReturn($reply);
+        $comments->expects(self::atLeastOnce())->method('find')->with(2)->willReturn($reply);
         $this->visitor->method('getUser')->willReturn(null);
 
         $this->expectException(ValidationException::class);
         $this->expectExceptionMessage('nested');
-        $this->manager->createComment('demo', ['body' => 'nope', 'authorName' => 'Jo', 'parentId' => 2], $this->request());
+        $this->manager()->createComment('demo', ['body' => 'nope', 'authorName' => 'Jo', 'parentId' => 2], $this->request());
     }
 
     public function testReplyToCommentFromOtherReferenceIsRejected(): void
     {
+        $comments = $this->createMock(DiscussionCommentRepository::class);
+        $this->comments = $comments;
         $root = (new DiscussionComment())->setReference('other')->setStatus(CommentStatus::Published);
-        $this->comments->method('find')->with(1)->willReturn($root);
+        $comments->expects(self::atLeastOnce())->method('find')->with(1)->willReturn($root);
         $this->visitor->method('getUser')->willReturn(null);
 
         $this->expectException(ValidationException::class);
-        $this->manager->createComment('demo', ['body' => 'x', 'authorName' => 'Jo', 'parentId' => 1], $this->request());
+        $this->manager()->createComment('demo', ['body' => 'x', 'authorName' => 'Jo', 'parentId' => 1], $this->request());
     }
 
     public function testToggleReactionAddsWhenAbsent(): void
     {
+        $em = $this->createMock(EntityManagerInterface::class);
+        $this->em = $em;
         $comment = (new DiscussionComment())->setReference('demo');
         $this->visitor->method('getToken')->willReturn('visitor-1');
         $this->visitor->method('isLoggedIn')->willReturn(false);
-        $this->spamChecker->method('isReactionFlooding')->willReturn(false);
+        $this->spamChecker->method('reactionRetryAfter')->willReturn(null);
         $this->reactions->method('findOneFor')->willReturn(null);
         // Snapshot before the add has no row for this visitor; +1 after.
         $this->reactions->method('summaryFor')->willReturn([0 => []]);
-        $expectedIpHash = hash_hmac('sha256', 'bolt-discussion|203.0.113.5', 'test-ip-hash-key');
-        $this->em->expects(self::once())->method('persist')->with(
-            self::callback(static fn (DiscussionReaction $r): bool => $r->getIpHash() === $expectedIpHash)
+        $em->expects(self::once())->method('persist')->with(
+            self::isInstanceOf(DiscussionReaction::class)
         );
 
-        $result = $this->manager->toggleReaction($comment, '👍', $this->request());
+        $result = $this->manager()->toggleReaction($comment, '👍', $this->request());
 
         self::assertTrue($result['mine']);
         self::assertSame(1, $result['count']);
@@ -427,15 +471,17 @@ class DiscussionManagerTest extends TestCase
 
     public function testToggleReactionRemovesWhenPresent(): void
     {
+        $em = $this->createMock(EntityManagerInterface::class);
+        $this->em = $em;
         $comment = (new DiscussionComment())->setReference('demo');
         $existing = (new DiscussionReaction())->setComment($comment)->setEmoji('👍')->setVisitorToken('visitor-1');
         $this->visitor->method('getToken')->willReturn('visitor-1');
         $this->reactions->method('findOneFor')->willReturn($existing);
         // Snapshot before the remove counts this visitor's row; -1 after.
         $this->reactions->method('summaryFor')->willReturn([0 => ['👍' => ['count' => 1, 'mine' => true]]]);
-        $this->em->expects(self::once())->method('remove')->with($existing);
+        $em->expects(self::once())->method('remove')->with($existing);
 
-        $result = $this->manager->toggleReaction($comment, '👍', $this->request());
+        $result = $this->manager()->toggleReaction($comment, '👍', $this->request());
 
         self::assertFalse($result['mine']);
         self::assertSame(0, $result['count']);
@@ -446,7 +492,7 @@ class DiscussionManagerTest extends TestCase
         $comment = (new DiscussionComment())->setReference('demo');
         $this->visitor->method('getToken')->willReturn('anon:abc');
         $this->visitor->method('isLoggedIn')->willReturn(false);
-        $this->spamChecker->method('isReactionFlooding')->willReturn(false);
+        $this->spamChecker->method('reactionRetryAfter')->willReturn(null);
         $this->reactions->method('findOneFor')->willReturn(null);
         $this->reactions->method('summaryFor')->willReturn([0 => ['👍' => ['count' => 2, 'mine' => false]]]);
 
@@ -457,7 +503,7 @@ class DiscussionManagerTest extends TestCase
             new UniqueConstraintViolationException($driverException, null)
         );
 
-        $result = $this->manager->toggleReaction($comment, '👍', $this->request());
+        $result = $this->manager()->toggleReaction($comment, '👍', $this->request());
 
         self::assertTrue($result['mine']);
         self::assertSame(3, $result['count'], 'The winning insert is reflected as +1 over the snapshot.');
@@ -468,7 +514,7 @@ class DiscussionManagerTest extends TestCase
         $comment = (new DiscussionComment())->setReference('demo');
         $this->visitor->method('getToken')->willReturn('anon:abc');
         $this->visitor->method('isLoggedIn')->willReturn(false);
-        $this->spamChecker->method('isReactionFlooding')->willReturn(false);
+        $this->spamChecker->method('reactionRetryAfter')->willReturn(null);
         $this->reactions->method('findOneFor')->willReturn(null);
         $this->reactions->method('summaryFor')->willReturn([0 => ['👍' => ['count' => 3, 'mine' => true]]]);
 
@@ -479,7 +525,7 @@ class DiscussionManagerTest extends TestCase
             new UniqueConstraintViolationException($driverException, null)
         );
 
-        $result = $this->manager->toggleReaction($comment, '👍', $this->request());
+        $result = $this->manager()->toggleReaction($comment, '👍', $this->request());
 
         self::assertTrue($result['mine']);
         self::assertSame(3, $result['count']);
@@ -490,12 +536,12 @@ class DiscussionManagerTest extends TestCase
         $comment = (new DiscussionComment())->setReference('demo');
 
         $this->expectException(ValidationException::class);
-        $this->manager->toggleReaction($comment, '🚀', $this->request());
+        $this->manager()->toggleReaction($comment, '🚀', $this->request());
     }
 
     public function testReactionIsRejectedWhenDisabled(): void
     {
-        $config = $this->createMock(DiscussionConfig::class);
+        $config = self::createStub(DiscussionConfig::class);
         $config->method('reactionsEnabled')->willReturn(false);
         $manager = new DiscussionManager($this->em, $this->comments, $this->reactions, $config, $this->spamChecker, $this->visitor, $this->thumbnails, 'test-ip-hash-key');
 
@@ -506,70 +552,84 @@ class DiscussionManagerTest extends TestCase
 
     public function testAnonymousReactionAdditionIsRejectedWhenFlooding(): void
     {
+        $em = $this->createMock(EntityManagerInterface::class);
+        $this->em = $em;
         $comment = (new DiscussionComment())->setReference('demo');
         $this->visitor->method('getToken')->willReturn('anon:abc');
         $this->visitor->method('isLoggedIn')->willReturn(false);
         $this->reactions->method('findOneFor')->willReturn(null);
-        $this->spamChecker->method('isReactionFlooding')->willReturn(true);
+        $this->spamChecker->method('reactionRetryAfter')->willReturn(7);
         // A throttled addition must never reach the database.
-        $this->em->expects(self::never())->method('persist');
+        $em->expects(self::never())->method('persist');
 
         $this->expectException(ValidationException::class);
         $this->expectExceptionMessage('too quickly');
-        $this->manager->toggleReaction($comment, '👍', $this->request());
+        $this->manager()->toggleReaction($comment, '👍', $this->request());
     }
 
     public function testLoggedInReactionAdditionSkipsFloodCheck(): void
     {
+        $em = $this->createMock(EntityManagerInterface::class);
+        $this->em = $em;
+        $spamChecker = $this->createMock(SpamChecker::class);
+        $this->spamChecker = $spamChecker;
         $comment = (new DiscussionComment())->setReference('demo');
         $this->visitor->method('getToken')->willReturn('user:1');
         $this->visitor->method('isLoggedIn')->willReturn(true);
         $this->reactions->method('findOneFor')->willReturn(null);
         $this->reactions->method('summaryFor')->willReturn([0 => ['👍' => ['count' => 1, 'mine' => true]]]);
         // Logged-in users cannot inflate counts, so the cap is never consulted.
-        $this->spamChecker->expects(self::never())->method('isReactionFlooding');
-        $this->em->expects(self::once())->method('persist');
+        $spamChecker->expects(self::never())->method('reactionRetryAfter');
+        $em->expects(self::once())->method('persist');
 
-        $result = $this->manager->toggleReaction($comment, '👍', $this->request());
+        $result = $this->manager()->toggleReaction($comment, '👍', $this->request());
 
         self::assertTrue($result['mine']);
     }
 
-    public function testReactionRemovalIsNeverFloodChecked(): void
+    public function testReactionRemovalCountsForTheLimit(): void
     {
+        $em = $this->createMock(EntityManagerInterface::class);
+        $this->em = $em;
+        $spamChecker = $this->createMock(SpamChecker::class);
+        $this->spamChecker = $spamChecker;
         $comment = (new DiscussionComment())->setReference('demo');
-        $existing = (new DiscussionReaction())->setComment($comment)->setEmoji('👍')->setVisitorToken('anon:abc');
         $this->visitor->method('getToken')->willReturn('anon:abc');
-        $this->reactions->method('findOneFor')->willReturn($existing);
-        $this->reactions->method('summaryFor')->willReturn([0 => []]);
-        // Removing your own reaction creates no row, so it is never throttled.
-        $this->spamChecker->expects(self::never())->method('isReactionFlooding');
+        // Switching on and off writes to the database each time.
+        $spamChecker->expects(self::once())->method('reactionRetryAfter')->willReturn(7);
+        $em->expects(self::never())->method('remove');
 
-        $result = $this->manager->toggleReaction($comment, '👍', $this->request());
-
-        self::assertFalse($result['mine']);
+        try {
+            $this->manager()->toggleReaction($comment, '👍', $this->request());
+            self::fail('Expected an exception.');
+        } catch (RateLimitException $exception) {
+            self::assertSame(7, $exception->getRetryAfter());
+        }
     }
 
     public function testGetPagePaginatesRootsAndIncludesReplies(): void
     {
+        $comments = $this->createMock(DiscussionCommentRepository::class);
+        $this->comments = $comments;
         // perPage = 2; repository returns 3 roots (limit+1) so hasMore is true.
         $r5 = $this->comment(5);
         $r4 = $this->comment(4);
         $r3 = $this->comment(3);
         $reply = $this->comment(6, $r5);
 
-        $this->comments->expects(self::once())
+        $comments->expects(self::once())
             ->method('findRootsPage')
             ->with('demo', null, 3, false)
             ->willReturn([$r5, $r4, $r3]);
-        $this->comments->expects(self::once())
+        $comments->method('countReplies')->with([5, 4], false)->willReturn([5 => 1]);
+        $comments->expects(self::once())
             ->method('findRepliesForRoots')
-            ->with([5, 4], false)
+            ->with([5], false)
             ->willReturn([$reply]);
         $this->reactions->method('summaryFor')->willReturn([]);
-        $this->visitor->method('getToken')->willReturn('anon:abc');
+        $this->visitor->method('getExistingToken')->willReturn('anon:abc');
 
-        $page = $this->manager->getPage('demo', null, 2, false);
+        $page = $this->manager()->getPage('demo', null, 2, false);
 
         self::assertTrue($page['hasMore']);
         self::assertSame(4, $page['nextBefore'], 'Cursor is the oldest root id on the page.');
@@ -584,7 +644,7 @@ class DiscussionManagerTest extends TestCase
         $this->reactions->method('summaryFor')->willReturn([]);
         $this->visitor->method('getToken')->willReturn('anon:abc');
 
-        $page = $this->manager->getPage('demo', null, 5, false);
+        $page = $this->manager()->getPage('demo', null, 5, false);
 
         self::assertFalse($page['hasMore']);
         self::assertCount(2, $page['comments']);
@@ -592,14 +652,16 @@ class DiscussionManagerTest extends TestCase
 
     public function testPollingUsesBoundedBatchSize(): void
     {
-        $this->comments->expects(self::once())
+        $comments = $this->createMock(DiscussionCommentRepository::class);
+        $this->comments = $comments;
+        $comments->expects(self::once())
             ->method('findThread')
             ->with('demo', 0, false, 100)
             ->willReturn([]);
         $this->reactions->method('summaryFor')->willReturn([]);
         $this->visitor->method('getToken')->willReturn('anon:abc');
 
-        $thread = $this->manager->getThread('demo', 0, false);
+        $thread = $this->manager()->getThread('demo', 0, false);
 
         self::assertSame([], $thread['comments']);
         self::assertSame(0, $thread['lastId']);
@@ -607,19 +669,23 @@ class DiscussionManagerTest extends TestCase
 
     public function testGetThreadSerializesReturnedCommentsAndAdvancesLastId(): void
     {
+        $comments = $this->createMock(DiscussionCommentRepository::class);
+        $this->comments = $comments;
+        $reactions = $this->createMock(DiscussionReactionRepository::class);
+        $this->reactions = $reactions;
         $first = $this->comment(2);
         $second = $this->comment(5);
-        $this->comments->expects(self::once())
+        $comments->expects(self::once())
             ->method('findThread')
             ->with('demo', 1, true, 100)
             ->willReturn([$first, $second]);
-        $this->visitor->method('getToken')->willReturn('anon:abc');
-        $this->reactions->expects(self::once())
+        $this->visitor->method('getExistingToken')->willReturn('anon:abc');
+        $reactions->expects(self::once())
             ->method('summaryFor')
             ->with([2, 5], 'anon:abc')
             ->willReturn([5 => ['👍' => ['count' => 2, 'mine' => true]]]);
 
-        $thread = $this->manager->getThread('demo', 1, true);
+        $thread = $this->manager()->getThread('demo', 1, true);
 
         self::assertSame(5, $thread['lastId']);
         self::assertSame([2, 5], array_column($thread['comments'], 'id'));
@@ -628,20 +694,23 @@ class DiscussionManagerTest extends TestCase
 
     public function testPollUpdatesIncludeRemovedCommentsAndCompleteReactionSnapshots(): void
     {
-        $first = $this->comment(3);
-        $this->comments->expects(self::once())
-            ->method('findVisibleByIds')
+        $comments = $this->createMock(DiscussionCommentRepository::class);
+        $this->comments = $comments;
+        $reactions = $this->createMock(DiscussionReactionRepository::class);
+        $this->reactions = $reactions;
+        $comments->expects(self::once())
+            ->method('findVisibleIds')
             ->with('demo', [3, 7], false)
-            ->willReturn([$first]);
-        $this->visitor->method('getToken')->willReturn('anon:abc');
-        $this->reactions->expects(self::once())
+            ->willReturn([3]);
+        $this->visitor->method('getExistingToken')->willReturn('anon:abc');
+        $reactions->expects(self::once())
             ->method('summaryFor')
             ->with([3], 'anon:abc')
             ->willReturn([
                 3 => ['👍' => ['count' => 4, 'mine' => false]],
             ]);
 
-        $updates = $this->manager->getPollUpdates('demo', [3, 7], false);
+        $updates = $this->manager()->getPollUpdates('demo', [3, 7], false);
 
         self::assertSame([
             'removedCommentIds' => [7],
@@ -654,18 +723,21 @@ class DiscussionManagerTest extends TestCase
 
     public function testModeratorPollKeepsPendingCommentsVisible(): void
     {
-        $pending = $this->comment(7)->setStatus(CommentStatus::Pending);
-        $this->comments->expects(self::once())
-            ->method('findVisibleByIds')
+        $comments = $this->createMock(DiscussionCommentRepository::class);
+        $this->comments = $comments;
+        $reactions = $this->createMock(DiscussionReactionRepository::class);
+        $this->reactions = $reactions;
+        $comments->expects(self::once())
+            ->method('findVisibleIds')
             ->with('demo', [7], true)
-            ->willReturn([$pending]);
-        $this->visitor->method('getToken')->willReturn('user:1');
-        $this->reactions->expects(self::once())
+            ->willReturn([7]);
+        $this->visitor->method('getExistingToken')->willReturn('user:1');
+        $reactions->expects(self::once())
             ->method('summaryFor')
             ->with([7], 'user:1')
             ->willReturn([]);
 
-        $updates = $this->manager->getPollUpdates('demo', [7], true);
+        $updates = $this->manager()->getPollUpdates('demo', [7], true);
 
         self::assertSame([], $updates['removedCommentIds']);
         self::assertSame([['commentId' => 7, 'reactions' => []]], $updates['reactionUpdates']);
@@ -689,21 +761,25 @@ class DiscussionManagerTest extends TestCase
 
     public function testAuthenticatedUserWithAvatarIncludesAvatarUrl(): void
     {
-        $user = $this->createMock(User::class);
+        $comments = $this->createMock(DiscussionCommentRepository::class);
+        $this->comments = $comments;
+        $thumbnails = $this->createMock(ThumbnailHelper::class);
+        $this->thumbnails = $thumbnails;
+        $user = self::createStub(User::class);
         $user->method('getId')->willReturn(7);
         $user->method('getDisplayName')->willReturn('Admin');
-        $user->method('getAvatar')->willReturn('avatars/user-7.jpg');
+        $comments->expects(self::atLeastOnce())->method('findAvatars')->with([7])->willReturn([7 => 'avatars/user-7.jpg']);
 
         $this->visitor->method('getUser')->willReturn($user);
         $this->spamChecker->method('isHoneypotTripped')->willReturn(false);
         $this->spamChecker->method('matchesSpamRegex')->willReturn(false);
 
-        $this->thumbnails->expects(self::once())
+        $thumbnails->expects(self::once())
             ->method('path')
             ->with('avatars/user-7.jpg', 64, 64, null, null, 'crop')
             ->willReturn('/thumbs/64×64×crop/avatars/user-7.jpg');
 
-        $result = $this->manager->createComment('demo', ['body' => 'Hi', 'authorName' => ''], $this->request());
+        $result = $this->manager()->createComment('demo', ['body' => 'Hi', 'authorName' => ''], $this->request());
 
         self::assertSame('published', $result['status']);
         self::assertNotNull($result['comment']);
@@ -713,7 +789,9 @@ class DiscussionManagerTest extends TestCase
 
     public function testAuthenticatedUserWithoutAvatarDoesNotIncludeAvatarUrl(): void
     {
-        $user = $this->createMock(User::class);
+        $thumbnails = $this->createMock(ThumbnailHelper::class);
+        $this->thumbnails = $thumbnails;
+        $user = self::createStub(User::class);
         $user->method('getId')->willReturn(7);
         $user->method('getDisplayName')->willReturn('Admin');
         $user->method('getAvatar')->willReturn(null);
@@ -722,9 +800,9 @@ class DiscussionManagerTest extends TestCase
         $this->spamChecker->method('isHoneypotTripped')->willReturn(false);
         $this->spamChecker->method('matchesSpamRegex')->willReturn(false);
 
-        $this->thumbnails->expects(self::never())->method('path');
+        $thumbnails->expects(self::never())->method('path');
 
-        $result = $this->manager->createComment('demo', ['body' => 'Hi', 'authorName' => ''], $this->request());
+        $result = $this->manager()->createComment('demo', ['body' => 'Hi', 'authorName' => ''], $this->request());
 
         self::assertSame('published', $result['status']);
         self::assertNotNull($result['comment']);
@@ -733,7 +811,9 @@ class DiscussionManagerTest extends TestCase
 
     public function testAuthenticatedUserWithEmptyAvatarDoesNotIncludeAvatarUrl(): void
     {
-        $user = $this->createMock(User::class);
+        $thumbnails = $this->createMock(ThumbnailHelper::class);
+        $this->thumbnails = $thumbnails;
+        $user = self::createStub(User::class);
         $user->method('getId')->willReturn(7);
         $user->method('getDisplayName')->willReturn('Admin');
         $user->method('getAvatar')->willReturn('');
@@ -742,9 +822,9 @@ class DiscussionManagerTest extends TestCase
         $this->spamChecker->method('isHoneypotTripped')->willReturn(false);
         $this->spamChecker->method('matchesSpamRegex')->willReturn(false);
 
-        $this->thumbnails->expects(self::never())->method('path');
+        $thumbnails->expects(self::never())->method('path');
 
-        $result = $this->manager->createComment('demo', ['body' => 'Hi', 'authorName' => ''], $this->request());
+        $result = $this->manager()->createComment('demo', ['body' => 'Hi', 'authorName' => ''], $this->request());
 
         self::assertSame('published', $result['status']);
         self::assertNotNull($result['comment']);
@@ -753,14 +833,16 @@ class DiscussionManagerTest extends TestCase
 
     public function testAnonymousUserNeverIncludesAvatarUrl(): void
     {
+        $thumbnails = $this->createMock(ThumbnailHelper::class);
+        $this->thumbnails = $thumbnails;
         $this->visitor->method('getUser')->willReturn(null);
         $this->spamChecker->method('isHoneypotTripped')->willReturn(false);
         $this->spamChecker->method('matchesSpamRegex')->willReturn(false);
-        $this->spamChecker->method('isRateLimited')->willReturn(false);
+        $this->spamChecker->method('commentRetryAfter')->willReturn(null);
 
-        $this->thumbnails->expects(self::never())->method('path');
+        $thumbnails->expects(self::never())->method('path');
 
-        $result = $this->manager->createComment('demo', ['body' => 'Hello', 'authorName' => 'Jo'], $this->request());
+        $result = $this->manager()->createComment('demo', ['body' => 'Hello', 'authorName' => 'Jo'], $this->request());
 
         self::assertSame('published', $result['status']);
         self::assertNotNull($result['comment']);

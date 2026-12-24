@@ -4,30 +4,24 @@ declare(strict_types=1);
 
 namespace Bolt\Discussion\Tests\Service;
 
-use Bolt\Discussion\Repository\DiscussionCommentRepository;
-use Bolt\Discussion\Repository\DiscussionReactionRepository;
 use Bolt\Discussion\Service\DiscussionConfig;
 use Bolt\Discussion\Service\SpamChecker;
-use DateTimeImmutable;
+use Bolt\Discussion\Tests\Support\RecordingLogger;
 use PHPUnit\Framework\TestCase;
+use Symfony\Component\Cache\Adapter\ArrayAdapter;
 
 class SpamCheckerTest extends TestCase
 {
-    private function checker(
-        DiscussionConfig $config,
-        ?DiscussionCommentRepository $comments = null,
-        ?DiscussionReactionRepository $reactions = null,
-    ): SpamChecker {
-        return new SpamChecker(
-            $config,
-            $comments ?? self::createStub(DiscussionCommentRepository::class),
-            $reactions ?? self::createStub(DiscussionReactionRepository::class),
-        );
+    private readonly RecordingLogger $logger;
+
+    protected function setUp(): void
+    {
+        $this->logger = new RecordingLogger();
     }
 
     public function testHoneypotDetection(): void
     {
-        $checker = $this->checker(self::createStub(DiscussionConfig::class));
+        $checker = $this->checker();
 
         self::assertTrue($checker->isHoneypotTripped('http://spam'));
         self::assertFalse($checker->isHoneypotTripped(''));
@@ -37,9 +31,7 @@ class SpamCheckerTest extends TestCase
 
     public function testSpamRegexMatching(): void
     {
-        $config = $this->createMock(DiscussionConfig::class);
-        $config->method('spamRegex')->willReturn('/casino|viagra/i');
-        $checker = $this->checker($config);
+        $checker = $this->checker(spamRegex: '/casino|viagra/i');
 
         self::assertTrue($checker->matchesSpamRegex('Best CASINO deals'));
         self::assertFalse($checker->matchesSpamRegex('A normal comment'));
@@ -47,86 +39,79 @@ class SpamCheckerTest extends TestCase
 
     public function testEmptyRegexNeverMatches(): void
     {
-        $config = $this->createMock(DiscussionConfig::class);
-        $config->method('spamRegex')->willReturn('');
-        $checker = $this->checker($config);
-
-        self::assertFalse($checker->matchesSpamRegex('anything at all'));
+        self::assertFalse($this->checker(spamRegex: '')->matchesSpamRegex('anything at all'));
     }
 
-    public function testRateLimitDisabledWhenZero(): void
+    public function testBrokenRegexIsLoggedInsteadOfCountingAsClean(): void
     {
-        $config = $this->createMock(DiscussionConfig::class);
-        $config->method('rateLimitSeconds')->willReturn(0);
-        $comments = $this->createMock(DiscussionCommentRepository::class);
-        $comments->expects(self::never())->method('hasRecentFromIp');
-
-        self::assertFalse($this->checker($config, $comments)->isRateLimited('abc'));
+        self::assertNull($this->checker(spamRegex: 'viagra')->matchesSpamRegex('buy viagra'));
+        self::assertCount(1, $this->logger->records);
+        self::assertStringStartsWith('warning: ', $this->logger->records[0]);
     }
 
-    public function testRateLimitConsultsRepositoryWhenEnabled(): void
+    public function testCommentLimitDisabledWhenZero(): void
     {
-        $config = $this->createMock(DiscussionConfig::class);
-        $config->method('rateLimitSeconds')->willReturn(30);
-        $comments = $this->createMock(DiscussionCommentRepository::class);
-        $comments->expects(self::once())
-            ->method('hasRecentFromIp')
-            ->with('abc', self::isInstanceOf(DateTimeImmutable::class))
-            ->willReturn(true);
+        $checker = $this->checker(rateLimitSeconds: 0);
 
-        self::assertTrue($this->checker($config, $comments)->isRateLimited('abc'));
+        self::assertNull($checker->commentRetryAfter('abc'));
+        self::assertNull($checker->commentRetryAfter('abc'));
     }
 
-    public function testRateLimitSkippedForNullIp(): void
+    public function testSecondCommentHasToWait(): void
     {
-        $config = $this->createMock(DiscussionConfig::class);
-        $config->method('rateLimitSeconds')->willReturn(30);
+        $checker = $this->checker(rateLimitSeconds: 30);
 
-        self::assertFalse($this->checker($config)->isRateLimited(null));
+        self::assertNull($checker->commentRetryAfter('abc'));
+        $wait = $checker->commentRetryAfter('abc');
+        self::assertNotNull($wait);
+        self::assertGreaterThan(25, $wait);
+        self::assertLessThanOrEqual(30, $wait);
+        self::assertNull($checker->commentRetryAfter('def'), 'Another visitor has a limit of their own.');
     }
 
-    public function testReactionFloodingDisabledWhenLimitZero(): void
+    public function testCommentLimitSkippedForUnknownVisitor(): void
     {
-        $config = $this->createMock(DiscussionConfig::class);
-        $config->method('reactionRateLimit')->willReturn(0);
+        $checker = $this->checker(rateLimitSeconds: 30);
+
+        self::assertNull($checker->commentRetryAfter(null));
+        self::assertNull($checker->commentRetryAfter(null));
+    }
+
+    public function testReactionLimitDisabledWhenZero(): void
+    {
+        $checker = $this->checker(reactionRateLimit: 0);
+
+        self::assertNull($checker->reactionRetryAfter('abc'));
+        self::assertNull($checker->reactionRetryAfter('abc'));
+    }
+
+    public function testReactionLimitSkippedForUnknownVisitor(): void
+    {
+        $checker = $this->checker(reactionRateLimit: 1);
+
+        self::assertNull($checker->reactionRetryAfter(null));
+        self::assertNull($checker->reactionRetryAfter(null));
+    }
+
+    public function testReactionsAreRefusedAboveTheLimit(): void
+    {
+        $checker = $this->checker(reactionRateLimit: 3);
+
+        for ($i = 0; $i < 3; ++$i) {
+            self::assertNull($checker->reactionRetryAfter('abc'));
+        }
+        self::assertNotNull($checker->reactionRetryAfter('abc'));
+        self::assertNull($checker->commentRetryAfter('abc'), 'Comments are counted separately.');
+    }
+
+    private function checker(string $spamRegex = '', int $rateLimitSeconds = 10, int $reactionRateLimit = 20): SpamChecker
+    {
+        $config = self::createStub(DiscussionConfig::class);
+        $config->method('spamRegex')->willReturn($spamRegex);
+        $config->method('rateLimitSeconds')->willReturn($rateLimitSeconds);
+        $config->method('reactionRateLimit')->willReturn($reactionRateLimit);
         $config->method('reactionRateLimitSeconds')->willReturn(60);
-        $reactions = $this->createMock(DiscussionReactionRepository::class);
-        $reactions->expects(self::never())->method('countRecentFromIp');
 
-        self::assertFalse($this->checker($config, null, $reactions)->isReactionFlooding('abc'));
-    }
-
-    public function testReactionFloodingSkippedForNullIp(): void
-    {
-        $config = $this->createMock(DiscussionConfig::class);
-        $config->method('reactionRateLimit')->willReturn(20);
-        $config->method('reactionRateLimitSeconds')->willReturn(60);
-
-        self::assertFalse($this->checker($config)->isReactionFlooding(null));
-    }
-
-    public function testReactionFloodingTrueAtOrAboveCap(): void
-    {
-        $config = $this->createMock(DiscussionConfig::class);
-        $config->method('reactionRateLimit')->willReturn(20);
-        $config->method('reactionRateLimitSeconds')->willReturn(60);
-        $reactions = $this->createMock(DiscussionReactionRepository::class);
-        $reactions->expects(self::once())
-            ->method('countRecentFromIp')
-            ->with('abc', self::isInstanceOf(DateTimeImmutable::class))
-            ->willReturn(20);
-
-        self::assertTrue($this->checker($config, null, $reactions)->isReactionFlooding('abc'));
-    }
-
-    public function testReactionFloodingFalseBelowCap(): void
-    {
-        $config = $this->createMock(DiscussionConfig::class);
-        $config->method('reactionRateLimit')->willReturn(20);
-        $config->method('reactionRateLimitSeconds')->willReturn(60);
-        $reactions = $this->createMock(DiscussionReactionRepository::class);
-        $reactions->method('countRecentFromIp')->willReturn(19);
-
-        self::assertFalse($this->checker($config, null, $reactions)->isReactionFlooding('abc'));
+        return new SpamChecker($config, new ArrayAdapter(), $this->logger, sys_get_temp_dir() . '/bolt-discussion-tests');
     }
 }

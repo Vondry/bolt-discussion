@@ -9,9 +9,11 @@ use Bolt\Discussion\Controller\Api\DiscussionApiController;
 use Bolt\Discussion\Entity\DiscussionComment;
 use Bolt\Discussion\Enum\CommentStatus;
 use Bolt\Discussion\Exception\ValidationException;
+use Bolt\Discussion\Service\DiscussionConfig;
 use Bolt\Discussion\Service\DiscussionManager;
+use Bolt\Discussion\Service\ReferenceSigner;
 use Bolt\Discussion\Service\VisitorTokenProvider;
-use PHPUnit\Framework\MockObject\MockObject;
+use PHPUnit\Framework\MockObject\Stub;
 use PHPUnit\Framework\TestCase;
 use ReflectionProperty;
 use Symfony\Component\HttpFoundation\Request;
@@ -21,17 +23,17 @@ use Symfony\Contracts\Translation\TranslatorInterface;
 
 class DiscussionApiControllerTest extends TestCase
 {
-    private DiscussionManager&MockObject $manager;
-    private VisitorTokenProvider&MockObject $visitor;
-    private CsrfTokenManagerInterface&MockObject $csrfTokenManager;
-    private TranslatorInterface&MockObject $translator;
+    private DiscussionManager&Stub $manager;
+    private VisitorTokenProvider&Stub $visitor;
+    private CsrfTokenManagerInterface&Stub $csrfTokenManager;
+    private TranslatorInterface&Stub $translator;
 
     protected function setUp(): void
     {
-        $this->manager = $this->createMock(DiscussionManager::class);
-        $this->visitor = $this->createMock(VisitorTokenProvider::class);
-        $this->csrfTokenManager = $this->createMock(CsrfTokenManagerInterface::class);
-        $this->translator = $this->createMock(TranslatorInterface::class);
+        $this->manager = self::createStub(DiscussionManager::class);
+        $this->visitor = self::createStub(VisitorTokenProvider::class);
+        $this->csrfTokenManager = self::createStub(CsrfTokenManagerInterface::class);
+        $this->translator = self::createStub(TranslatorInterface::class);
         $this->translator->method('trans')->willReturnCallback(
             static fn (string $key, array $params = []): string => strtr($key, $params)
         );
@@ -39,13 +41,17 @@ class DiscussionApiControllerTest extends TestCase
 
     public function testCsrfTokenReturnsFreshNonCacheableToken(): void
     {
-        $this->visitor->expects(self::once())->method('applyCookie');
-        $this->csrfTokenManager->expects(self::once())
+        $visitor = $this->createMock(VisitorTokenProvider::class);
+        $this->visitor = $visitor;
+        $csrfTokenManager = $this->createMock(CsrfTokenManagerInterface::class);
+        $this->csrfTokenManager = $csrfTokenManager;
+        $visitor->expects(self::once())->method('applyCookie');
+        $csrfTokenManager->expects(self::once())
             ->method('getToken')
             ->with('bolt_discussion')
             ->willReturn(new CsrfToken('bolt_discussion', 'fresh-token'));
 
-        $response = $this->controller(csrfValid: true)->csrfToken();
+        $response = $this->controller(csrfValid: true)->csrfToken(Request::create('/discussion/api/csrf/token'));
 
         self::assertSame(200, $response->getStatusCode());
         self::assertSame(['token' => 'fresh-token'], json_decode((string) $response->getContent(), true));
@@ -54,8 +60,10 @@ class DiscussionApiControllerTest extends TestCase
 
     public function testListRejectsInvalidSinceCursor(): void
     {
-        $this->visitor->method('isModerator')->willReturn(false);
-        $this->visitor->expects(self::once())->method('applyCookie');
+        $visitor = $this->createMock(VisitorTokenProvider::class);
+        $this->visitor = $visitor;
+        $visitor->method('isModerator')->willReturn(false);
+        $visitor->expects(self::once())->method('applyCookie');
 
         $controller = $this->controller(csrfValid: true);
         $response = $controller->list('demo', Request::create('/discussion/api/demo?since=nope'));
@@ -66,9 +74,13 @@ class DiscussionApiControllerTest extends TestCase
 
     public function testInitialListReturnsPaginatedPageForModerators(): void
     {
-        $this->visitor->method('isModerator')->willReturn(true);
-        $this->visitor->expects(self::once())->method('applyCookie');
-        $this->manager->expects(self::once())
+        $manager = $this->createMock(DiscussionManager::class);
+        $this->manager = $manager;
+        $visitor = $this->createMock(VisitorTokenProvider::class);
+        $this->visitor = $visitor;
+        $visitor->method('isModerator')->willReturn(true);
+        $visitor->expects(self::once())->method('applyCookie');
+        $manager->expects(self::once())
             ->method('getPage')
             ->with('demo', 50, 5, true)
             ->willReturn([
@@ -92,9 +104,13 @@ class DiscussionApiControllerTest extends TestCase
 
     public function testPollingWithoutSyncIdsOnlyFetchesNewComments(): void
     {
-        $this->visitor->method('isModerator')->willReturn(false);
-        $this->visitor->expects(self::once())->method('applyCookie');
-        $this->manager->expects(self::once())
+        $manager = $this->createMock(DiscussionManager::class);
+        $this->manager = $manager;
+        $visitor = $this->createMock(VisitorTokenProvider::class);
+        $this->visitor = $visitor;
+        $visitor->method('isModerator')->willReturn(false);
+        $visitor->expects(self::once())->method('applyCookie');
+        $manager->expects(self::once())
             ->method('getThread')
             ->with('demo', 12, false)
             ->willReturn([
@@ -102,7 +118,7 @@ class DiscussionApiControllerTest extends TestCase
                 'lastId' => 12,
                 'serverTime' => '2026-06-23T10:00:00+00:00',
             ]);
-        $this->manager->expects(self::never())->method('getPollUpdates');
+        $manager->expects(self::never())->method('getPollUpdates');
 
         $response = $this->controller(csrfValid: true)->list('demo', Request::create('/discussion/api/demo?since=12'));
 
@@ -111,9 +127,13 @@ class DiscussionApiControllerTest extends TestCase
 
     public function testPollingIncludesVisibilityAndReactionUpdatesForLoadedComments(): void
     {
-        $this->visitor->method('isModerator')->willReturn(false);
-        $this->visitor->expects(self::once())->method('applyCookie');
-        $this->manager->expects(self::once())
+        $manager = $this->createMock(DiscussionManager::class);
+        $this->manager = $manager;
+        $visitor = $this->createMock(VisitorTokenProvider::class);
+        $this->visitor = $visitor;
+        $visitor->method('isModerator')->willReturn(false);
+        $visitor->expects(self::once())->method('applyCookie');
+        $manager->expects(self::once())
             ->method('getThread')
             ->with('demo', 12, false)
             ->willReturn([
@@ -121,7 +141,7 @@ class DiscussionApiControllerTest extends TestCase
                 'lastId' => 12,
                 'serverTime' => '2026-06-23T10:00:00+00:00',
             ]);
-        $this->manager->expects(self::once())
+        $manager->expects(self::once())
             ->method('getPollUpdates')
             ->with('demo', [3, 7], false)
             ->willReturn([
@@ -147,10 +167,14 @@ class DiscussionApiControllerTest extends TestCase
 
     public function testPollingRejectsInvalidSyncIdsBeforeQuerying(): void
     {
-        $this->visitor->method('isModerator')->willReturn(false);
-        $this->visitor->expects(self::once())->method('applyCookie');
-        $this->manager->expects(self::never())->method('getThread');
-        $this->manager->expects(self::never())->method('getPollUpdates');
+        $manager = $this->createMock(DiscussionManager::class);
+        $this->manager = $manager;
+        $visitor = $this->createMock(VisitorTokenProvider::class);
+        $this->visitor = $visitor;
+        $visitor->method('isModerator')->willReturn(false);
+        $visitor->expects(self::once())->method('applyCookie');
+        $manager->expects(self::never())->method('getThread');
+        $manager->expects(self::never())->method('getPollUpdates');
 
         $controller = $this->controller(csrfValid: true);
         $response = $controller->list('demo', Request::create('/discussion/api/demo?since=12&sync_ids=3,nope'));
@@ -164,9 +188,13 @@ class DiscussionApiControllerTest extends TestCase
 
     public function testPollingRejectsEmptySyncIds(): void
     {
-        $this->visitor->method('isModerator')->willReturn(false);
-        $this->visitor->expects(self::once())->method('applyCookie');
-        $this->manager->expects(self::never())->method('getThread');
+        $manager = $this->createMock(DiscussionManager::class);
+        $this->manager = $manager;
+        $visitor = $this->createMock(VisitorTokenProvider::class);
+        $this->visitor = $visitor;
+        $visitor->method('isModerator')->willReturn(false);
+        $visitor->expects(self::once())->method('applyCookie');
+        $manager->expects(self::never())->method('getThread');
 
         $response = $this->controller(csrfValid: true)->list('demo', Request::create('/discussion/api/demo?since=12&sync_ids='));
 
@@ -175,9 +203,13 @@ class DiscussionApiControllerTest extends TestCase
 
     public function testPollingRejectsMoreThanOneHundredSyncIds(): void
     {
-        $this->visitor->method('isModerator')->willReturn(false);
-        $this->visitor->expects(self::once())->method('applyCookie');
-        $this->manager->expects(self::never())->method('getThread');
+        $manager = $this->createMock(DiscussionManager::class);
+        $this->manager = $manager;
+        $visitor = $this->createMock(VisitorTokenProvider::class);
+        $this->visitor = $visitor;
+        $visitor->method('isModerator')->willReturn(false);
+        $visitor->expects(self::once())->method('applyCookie');
+        $manager->expects(self::never())->method('getThread');
 
         $response = $this->controller(csrfValid: true)->list(
             'demo',
@@ -189,8 +221,12 @@ class DiscussionApiControllerTest extends TestCase
 
     public function testCreateRejectsInvalidCsrfToken(): void
     {
-        $this->visitor->expects(self::once())->method('applyCookie');
-        $this->manager->expects(self::never())->method('createComment');
+        $manager = $this->createMock(DiscussionManager::class);
+        $this->manager = $manager;
+        $visitor = $this->createMock(VisitorTokenProvider::class);
+        $this->visitor = $visitor;
+        $visitor->expects(self::once())->method('applyCookie');
+        $manager->expects(self::never())->method('createComment');
 
         $controller = $this->controller(csrfValid: false);
         $request = Request::create(
@@ -211,8 +247,12 @@ class DiscussionApiControllerTest extends TestCase
 
     public function testCreateRejectsMissingCsrfToken(): void
     {
-        $this->visitor->expects(self::once())->method('applyCookie');
-        $this->manager->expects(self::never())->method('createComment');
+        $manager = $this->createMock(DiscussionManager::class);
+        $this->manager = $manager;
+        $visitor = $this->createMock(VisitorTokenProvider::class);
+        $this->visitor = $visitor;
+        $visitor->expects(self::once())->method('applyCookie');
+        $manager->expects(self::never())->method('createComment');
 
         $request = Request::create(
             '/discussion/api/demo',
@@ -232,8 +272,12 @@ class DiscussionApiControllerTest extends TestCase
 
     public function testCreateRejectsNonScalarCsrfToken(): void
     {
-        $this->visitor->expects(self::once())->method('applyCookie');
-        $this->manager->expects(self::never())->method('createComment');
+        $manager = $this->createMock(DiscussionManager::class);
+        $this->manager = $manager;
+        $visitor = $this->createMock(VisitorTokenProvider::class);
+        $this->visitor = $visitor;
+        $visitor->expects(self::once())->method('applyCookie');
+        $manager->expects(self::never())->method('createComment');
 
         $controller = $this->controller(csrfValid: false);
         $request = Request::create(
@@ -254,8 +298,12 @@ class DiscussionApiControllerTest extends TestCase
 
     public function testCreateReturnsTranslatedValidationError(): void
     {
-        $this->visitor->expects(self::once())->method('applyCookie');
-        $this->manager->expects(self::once())
+        $manager = $this->createMock(DiscussionManager::class);
+        $this->manager = $manager;
+        $visitor = $this->createMock(VisitorTokenProvider::class);
+        $this->visitor = $visitor;
+        $visitor->expects(self::once())->method('applyCookie');
+        $manager->expects(self::once())
             ->method('createComment')
             ->with('demo', self::isArray(), self::isInstanceOf(Request::class))
             ->willThrowException(new ValidationException('Comment is too long (max %max% characters).', ['%max%' => 10]));
@@ -279,9 +327,13 @@ class DiscussionApiControllerTest extends TestCase
 
     public function testCreateAcceptsClassicFormPost(): void
     {
-        $this->visitor->expects(self::once())->method('applyCookie');
+        $manager = $this->createMock(DiscussionManager::class);
+        $this->manager = $manager;
+        $visitor = $this->createMock(VisitorTokenProvider::class);
+        $this->visitor = $visitor;
+        $visitor->expects(self::once())->method('applyCookie');
         $expected = ['status' => 'published', 'comment' => ['id' => 1]];
-        $this->manager->expects(self::once())
+        $manager->expects(self::once())
             ->method('createComment')
             ->with('demo', self::callback(static fn (array $input): bool => $input['body'] === 'Hello' && $input['_token'] === 'good'), self::isInstanceOf(Request::class))
             ->willReturn($expected);
@@ -299,11 +351,15 @@ class DiscussionApiControllerTest extends TestCase
 
     public function testDeleteRejectsNonModerator(): void
     {
+        $manager = $this->createMock(DiscussionManager::class);
+        $this->manager = $manager;
+        $visitor = $this->createMock(VisitorTokenProvider::class);
+        $this->visitor = $visitor;
         $comment = (new DiscussionComment())->setReference('demo')->setStatus(CommentStatus::Published);
 
-        $this->visitor->method('isModerator')->willReturn(false);
-        $this->visitor->expects(self::once())->method('applyCookie');
-        $this->manager->expects(self::never())->method('deleteComment');
+        $visitor->method('isModerator')->willReturn(false);
+        $visitor->expects(self::once())->method('applyCookie');
+        $manager->expects(self::never())->method('deleteComment');
 
         $controller = $this->controller(csrfValid: true);
         $response = $controller->delete($comment, Request::create('/discussion/api/comment/1', 'DELETE'));
@@ -314,11 +370,15 @@ class DiscussionApiControllerTest extends TestCase
 
     public function testDeleteRejectsInvalidCsrfHeader(): void
     {
+        $manager = $this->createMock(DiscussionManager::class);
+        $this->manager = $manager;
+        $visitor = $this->createMock(VisitorTokenProvider::class);
+        $this->visitor = $visitor;
         $comment = (new DiscussionComment())->setReference('demo')->setStatus(CommentStatus::Published);
 
-        $this->visitor->method('isModerator')->willReturn(true);
-        $this->visitor->expects(self::once())->method('applyCookie');
-        $this->manager->expects(self::never())->method('deleteComment');
+        $visitor->method('isModerator')->willReturn(true);
+        $visitor->expects(self::once())->method('applyCookie');
+        $manager->expects(self::never())->method('deleteComment');
 
         $controller = $this->controller(csrfValid: false);
         $request = Request::create('/discussion/api/comment/1', 'DELETE');
@@ -335,12 +395,16 @@ class DiscussionApiControllerTest extends TestCase
 
     public function testDeleteCallsManagerForModeratorWithValidCsrf(): void
     {
+        $manager = $this->createMock(DiscussionManager::class);
+        $this->manager = $manager;
+        $visitor = $this->createMock(VisitorTokenProvider::class);
+        $this->visitor = $visitor;
         $comment = (new DiscussionComment())->setReference('demo')->setStatus(CommentStatus::Published);
         $this->setCommentId($comment, 33);
 
-        $this->visitor->method('isModerator')->willReturn(true);
-        $this->visitor->expects(self::once())->method('applyCookie');
-        $this->manager->expects(self::once())->method('deleteComment')->with($comment);
+        $visitor->method('isModerator')->willReturn(true);
+        $visitor->expects(self::once())->method('applyCookie');
+        $manager->expects(self::once())->method('deleteComment')->with($comment);
 
         $request = Request::create('/discussion/api/comment/33', 'DELETE');
         $request->headers->set('X-CSRF-Token', 'good');
@@ -353,10 +417,14 @@ class DiscussionApiControllerTest extends TestCase
 
     public function testReactionRejectsNonPublishedComment(): void
     {
+        $manager = $this->createMock(DiscussionManager::class);
+        $this->manager = $manager;
+        $visitor = $this->createMock(VisitorTokenProvider::class);
+        $this->visitor = $visitor;
         $comment = (new DiscussionComment())->setReference('demo')->setStatus(CommentStatus::Pending);
 
-        $this->visitor->expects(self::once())->method('applyCookie');
-        $this->manager->expects(self::never())->method('toggleReaction');
+        $visitor->expects(self::once())->method('applyCookie');
+        $manager->expects(self::never())->method('toggleReaction');
 
         $controller = $this->controller(csrfValid: true);
         $response = $controller->reaction($comment, Request::create('/discussion/api/comment/1/reaction', 'POST'));
@@ -367,10 +435,14 @@ class DiscussionApiControllerTest extends TestCase
 
     public function testReactionRejectsInvalidCsrfToken(): void
     {
+        $manager = $this->createMock(DiscussionManager::class);
+        $this->manager = $manager;
+        $visitor = $this->createMock(VisitorTokenProvider::class);
+        $this->visitor = $visitor;
         $comment = (new DiscussionComment())->setReference('demo')->setStatus(CommentStatus::Published);
 
-        $this->visitor->expects(self::once())->method('applyCookie');
-        $this->manager->expects(self::never())->method('toggleReaction');
+        $visitor->expects(self::once())->method('applyCookie');
+        $manager->expects(self::never())->method('toggleReaction');
 
         $controller = $this->controller(csrfValid: false);
         $request = Request::create(
@@ -391,10 +463,14 @@ class DiscussionApiControllerTest extends TestCase
 
     public function testReactionReturnsTranslatedValidationError(): void
     {
+        $manager = $this->createMock(DiscussionManager::class);
+        $this->manager = $manager;
+        $visitor = $this->createMock(VisitorTokenProvider::class);
+        $this->visitor = $visitor;
         $comment = (new DiscussionComment())->setReference('demo')->setStatus(CommentStatus::Published);
 
-        $this->visitor->expects(self::once())->method('applyCookie');
-        $this->manager->expects(self::once())
+        $visitor->expects(self::once())->method('applyCookie');
+        $manager->expects(self::once())
             ->method('toggleReaction')
             ->with($comment, '🚀', self::isInstanceOf(Request::class))
             ->willThrowException(new ValidationException('Unknown reaction.'));
@@ -414,10 +490,14 @@ class DiscussionApiControllerTest extends TestCase
 
     public function testReactionReturnsToggleResult(): void
     {
+        $manager = $this->createMock(DiscussionManager::class);
+        $this->manager = $manager;
+        $visitor = $this->createMock(VisitorTokenProvider::class);
+        $this->visitor = $visitor;
         $comment = (new DiscussionComment())->setReference('demo')->setStatus(CommentStatus::Published);
 
-        $this->visitor->expects(self::once())->method('applyCookie');
-        $this->manager->expects(self::once())
+        $visitor->expects(self::once())->method('applyCookie');
+        $manager->expects(self::once())
             ->method('toggleReaction')
             ->with($comment, '👍', self::isInstanceOf(Request::class))
             ->willReturn(['commentId' => 1, 'emoji' => '👍', 'count' => 2, 'mine' => true]);
@@ -440,16 +520,19 @@ class DiscussionApiControllerTest extends TestCase
 
     private function controller(bool $csrfValid): DiscussionApiController
     {
-        return new class(self::createStub(Config::class), $this->manager, $this->visitor, $this->csrfTokenManager, $this->translator, $csrfValid) extends DiscussionApiController {
+        return new class(self::createStub(Config::class), $this->manager, $this->visitor, $this->csrfTokenManager, $this->translator, self::createStub(DiscussionConfig::class), new ReferenceSigner('secret'), 'en|cs', $csrfValid) extends DiscussionApiController {
             public function __construct(
                 Config $config,
                 DiscussionManager $manager,
                 VisitorTokenProvider $visitor,
                 CsrfTokenManagerInterface $csrfTokenManager,
                 TranslatorInterface $translator,
+                DiscussionConfig $discussionConfig,
+                ReferenceSigner $signer,
+                string $locales,
                 private readonly bool $csrfValid,
             ) {
-                parent::__construct($config, $manager, $visitor, $csrfTokenManager, $translator);
+                parent::__construct($config, $manager, $visitor, $csrfTokenManager, $translator, $discussionConfig, $signer, $locales);
             }
 
             protected function isCsrfTokenValid(string $id, ?string $token): bool

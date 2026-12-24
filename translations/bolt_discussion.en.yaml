@@ -19,6 +19,9 @@
 'Something went wrong.': 'Something went wrong.'
 'Network error. Please try again.': 'Network error. Please try again.'
 'Delete this comment?': 'Delete this comment?'
+'Show more replies': 'Show more replies'
+'New comments: %count%': 'New comments: %count%'
+'Comments are closed.': 'Comments are closed.'
 
 # Validation / API errors
 'Invalid discussion reference.': 'Invalid discussion reference.'
@@ -39,6 +42,7 @@
 'Comment not available.': 'Comment not available.'
 'Invalid polling cursor.': 'Invalid polling cursor.'
 'Invalid comment polling request.': 'Invalid comment polling request.'
+'The site is under maintenance. Please try again later.': 'The site is under maintenance. Please try again later.'
 
 # Backend admin
 'Discussion': 'Discussion'
@@ -55,6 +59,9 @@
 'reply': 'reply'
 'Approve': 'Approve'
 'Mark spam': 'Mark spam'
+'Not spam': 'Not spam'
+'Pending comments': 'Pending comments'
+'No comments are waiting for approval.': 'No comments are waiting for approval.'
 'Comment #%id% deleted.': 'Comment #%id% deleted.'
 'Comment #%id% approved.': 'Comment #%id% approved.'
 'Comment #%id% marked as spam.': 'Comment #%id% marked as spam.'

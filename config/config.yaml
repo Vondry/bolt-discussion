@@ -5,13 +5,16 @@
 #   auto  - comments are published immediately
 #   queue - anonymous comments are held as "pending" until a logged-in user
 #           approves them; logged-in users' comments always auto-publish
+# Any other value counts as queue and is logged.
 moderation: auto
 
-# Polling interval for the frontend widget, in milliseconds. 0 disables polling.
+# Polling interval for the frontend widget, in milliseconds, at least 2000.
+# 0 disables polling. Every poll of every open page is a request to Bolt.
 poll_interval: 10000
 
 # Number of root comments fetched per page (newest first); "Load more" reveals
-# older ones. Replies are always loaded with their root. Clamped to 1..100.
+# older ones. Clamped to 1..100. Of the replies, the first 20 per comment are
+# loaded with it; "Show more replies" reveals the rest.
 page_size: 10
 
 # Reactions
@@ -24,11 +27,18 @@ replies_enabled: true
 # Validation / anti-spam
 max_length: 2000
 require_name: true
-spam_regex: ''          # if set, bodies matching this regex are marked as spam
-rate_limit_seconds: 10  # min seconds between two anonymous posts from one IP; 0 disables
+# If set, comments whose name or text matches this regex are marked as spam. With
+# delimiters: '/casino|viagra/i'. While it is broken, comments wait for approval.
+spam_regex: ''
+# Min seconds between two anonymous posts from one IPv4 address or IPv6 /64; 0 disables.
+rate_limit_seconds: 10
 
 # Anti-abuse for reactions. Because anonymous reactions are de-duplicated by a
 # client-supplied token, the per-IP cap below is what actually prevents a script
 # from inflating reaction counts by cycling tokens. Logged-in users are exempt.
-reaction_rate_limit: 20          # max new reactions per IP per window; 0 disables
+reaction_rate_limit: 20          # max clicks (add or remove) per IP per window; 0 disables
 reaction_rate_limit_seconds: 60  # length of that window, in seconds
+
+# The public API answers only for discussions that a template prints; the page holds a
+# signed URL. false accepts any valid reference, for your own clients of the API.
+require_signed_reference: true

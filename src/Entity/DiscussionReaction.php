@@ -30,7 +30,7 @@ class DiscussionReaction
     #[ORM\Column(name: 'visitor_token', type: Types::STRING, length: 64)]
     private string $visitorToken;
 
-    /** Hashed IP of the visitor, for per-IP rate-limiting. Never exposed. */
+    /** Not written since 2.2. The column goes in 3.0, because that needs a migration. */
     #[ORM\Column(name: 'ip_hash', type: Types::STRING, length: 64, nullable: true)]
     private ?string $ipHash = null;
 
@@ -83,11 +83,17 @@ class DiscussionReaction
         return $this;
     }
 
+    /**
+     * @deprecated since 2.2, IP hashes are not stored any more
+     */
     public function getIpHash(): ?string
     {
         return $this->ipHash;
     }
 
+    /**
+     * @deprecated since 2.2, IP hashes are not stored any more
+     */
     public function setIpHash(?string $ipHash): self
     {
         $this->ipHash = $ipHash;

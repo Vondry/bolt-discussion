@@ -17,6 +17,9 @@
 'Something went wrong.': 'Něco se pokazilo.'
 'Network error. Please try again.': 'Chyba sítě. Zkuste to prosím znovu.'
 'Delete this comment?': 'Smazat tento komentář?'
+'Show more replies': 'Zobrazit další odpovědi'
+'New comments: %count%': 'Nové komentáře: %count%'
+'Comments are closed.': 'Komentáře jsou uzavřené.'
 
 # Validace / chyby API
 'Invalid discussion reference.': 'Neplatná reference diskuze.'
@@ -37,6 +40,7 @@
 'Comment not available.': 'Komentář není dostupný.'
 'Invalid polling cursor.': 'Neplatný kurzor dotazování.'
 'Invalid comment polling request.': 'Neplatný požadavek na aktualizaci komentářů.'
+'The site is under maintenance. Please try again later.': 'Na webu probíhá údržba. Zkuste to prosím později.'
 
 # Administrace
 'Discussion': 'Diskuze'
@@ -53,6 +57,9 @@
 'reply': 'odpověď'
 'Approve': 'Schválit'
 'Mark spam': 'Označit jako spam'
+'Not spam': 'Není spam'
+'Pending comments': 'Komentáře čekající na schválení'
+'No comments are waiting for approval.': 'Na schválení nečeká žádný komentář.'
 'Comment #%id% deleted.': 'Komentář #%id% byl smazán.'
 'Comment #%id% approved.': 'Komentář #%id% byl schválen.'
 'Comment #%id% marked as spam.': 'Komentář #%id% byl označen jako spam.'

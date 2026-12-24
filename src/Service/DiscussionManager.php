@@ -4,10 +4,13 @@ declare(strict_types=1);
 
 namespace Bolt\Discussion\Service;
 
+use Bolt\Discussion\DiscussionReference;
 use Bolt\Discussion\Entity\DiscussionComment;
 use Bolt\Discussion\Entity\DiscussionReaction;
 use Bolt\Discussion\Enum\CommentStatus;
+use Bolt\Discussion\Exception\RateLimitException;
 use Bolt\Discussion\Exception\ValidationException;
+use Bolt\Discussion\PollCursor;
 use Bolt\Discussion\Repository\DiscussionCommentRepository;
 use Bolt\Discussion\Repository\DiscussionReactionRepository;
 use Bolt\Utils\ThumbnailHelper;
@@ -26,7 +29,11 @@ use Symfony\Component\HttpFoundation\Request;
 class DiscussionManager
 {
     private const POLL_BATCH_SIZE = 100;
-    private const REFERENCE_PATTERN = '/\A[A-Za-z0-9_.:-]{1,191}\z/D';
+
+    /**
+     * Replies per root comment that are loaded at a time.
+     */
+    private const REPLIES_SIZE = 20;
 
     public function __construct(
         private readonly EntityManagerInterface $em,
@@ -47,7 +54,7 @@ class DiscussionManager
      */
     public function createComment(string $reference, array $input, Request $request): array
     {
-        if (preg_match(self::REFERENCE_PATTERN, $reference) !== 1) {
+        if (! DiscussionReference::isValid($reference)) {
             throw new ValidationException('Invalid discussion reference.');
         }
 
@@ -82,23 +89,23 @@ class DiscussionManager
 
         $parent = $this->resolveParent($input['parentId'] ?? null, $reference);
 
-        $ipHash = $this->hashIp($request->getClientIp());
-
         // Decide the moderation status.
         if ($user !== null) {
             $status = CommentStatus::Published;
         } else {
             // Rate-limit every anonymous write — including regex-flagged spam — so
             // a single IP cannot flood the table regardless of content.
-            if ($this->spamChecker->isRateLimited($ipHash)) {
-                throw new ValidationException('You are posting too quickly. Please wait a moment and try again.');
+            $retryAfter = $this->spamChecker->commentRetryAfter($this->visitorKey($request->getClientIp()));
+            if ($retryAfter !== null) {
+                throw new RateLimitException('You are posting too quickly. Please wait a moment and try again.', $retryAfter);
             }
 
-            if ($this->spamChecker->matchesSpamRegex($body)) {
-                $status = CommentStatus::Spam;
-            } else {
-                $status = $this->config->isQueueModeration() ? CommentStatus::Pending : CommentStatus::Published;
-            }
+            $status = match ($this->spamChecker->matchesSpamRegex($authorName . "\n" . $body)) {
+                true => CommentStatus::Spam,
+                // The pattern is broken: let a person decide.
+                null => CommentStatus::Pending,
+                false => $this->config->isQueueModeration() ? CommentStatus::Pending : CommentStatus::Published,
+            };
         }
 
         $comment = (new DiscussionComment())
@@ -107,8 +114,7 @@ class DiscussionManager
             ->setAuthor($user)
             ->setAuthorName(mb_substr($authorName, 0, 191))
             ->setBody($body)
-            ->setStatus($status)
-            ->setIpHash($ipHash);
+            ->setStatus($status);
 
         $this->em->persist($comment);
         $this->em->flush();
@@ -118,30 +124,25 @@ class DiscussionManager
 
         return [
             'status' => $status->value,
-            'comment' => $visible ? $this->serializeComment($comment, []) : null,
+            'comment' => $visible ? $this->serializeComments([$comment], [])[0] : null,
         ];
     }
 
     /**
-     * Delete a comment and, when it is a root, its whole thread. Replies are
-     * deleted alongside their parent so none is left orphaned, and every
-     * affected comment's reactions are purged so no orphaned reaction data
-     * remains.
+     * Delete a comment for good and, when it is a root, its whole thread:
+     * nothing of what the authors wrote stays in the database. Replies and
+     * reactions are removed explicitly rather than by the foreign keys, which
+     * SQLite only enforces when they are switched on.
      */
     public function deleteComment(DiscussionComment $comment): void
     {
-        $comment->setStatus(CommentStatus::Deleted);
+        $replies = $comment->isReply() ? [] : $this->comments->findReplies($comment);
 
-        $affectedIds = [(int) $comment->getId()];
-
-        if (! $comment->isReply()) {
-            foreach ($this->comments->findReplies($comment) as $reply) {
-                $reply->setStatus(CommentStatus::Deleted);
-                $affectedIds[] = (int) $reply->getId();
-            }
+        $this->reactions->deleteForComments($this->ids([$comment, ...$replies]));
+        foreach ($replies as $reply) {
+            $this->em->remove($reply);
         }
-
-        $this->reactions->deleteForComments($affectedIds);
+        $this->em->remove($comment);
 
         $this->em->flush();
     }
@@ -149,44 +150,70 @@ class DiscussionManager
     public function setStatus(DiscussionComment $comment, CommentStatus $status): void
     {
         $comment->setStatus($status);
+
+        // Replies appear and disappear with their root, so for polls they change with it.
+        if (! $comment->isReply()) {
+            foreach ($this->comments->findReplies($comment) as $reply) {
+                $reply->touch();
+            }
+        }
+
         $this->em->flush();
     }
 
     /**
-     * Flat, serialized list of visible comments for a discussion. The client
-     * assembles the one-level tree and merges polling results by id.
+     * Flat, serialized list of visible comments for a discussion with an id above
+     * $sinceId. Only scripts from before 2.2 poll like this, see getChanges().
      *
-     * @return array{comments: array<int, array<string, mixed>>, lastId: int, serverTime: string}
+     * @return array{comments: list<array<string, mixed>>, lastId: int, serverTime: string}
      */
     public function getThread(string $reference, ?int $sinceId, bool $includePending): array
     {
         $entities = $this->comments->findThread($reference, $sinceId, $includePending, self::POLL_BATCH_SIZE);
-        $ids = array_map(static fn (DiscussionComment $c): int => (int) $c->getId(), $entities);
-        $summary = $this->reactions->summaryFor($ids, $this->visitor->getToken());
-
-        $comments = [];
-        $lastId = $sinceId ?? 0;
-        foreach ($entities as $entity) {
-            $comments[] = $this->serializeComment($entity, $summary[(int) $entity->getId()] ?? []);
-            $lastId = max($lastId, (int) $entity->getId());
-        }
 
         return [
-            'comments' => $comments,
-            'lastId' => $lastId,
+            'comments' => $this->serializeComments($entities, $this->reactionSummary($this->ids($entities))),
+            'lastId' => max([$sinceId ?? 0, ...$this->ids($entities)]),
             'serverTime' => (new DateTimeImmutable())->format(DateTimeInterface::ATOM),
         ];
     }
 
     /**
-     * A cursor-paginated page of root comments (newest first) together with all
-     * their replies. Pass $beforeId (the oldest root id already loaded) to fetch
-     * the next, older page via "Load more".
+     * Visible comments that were added, edited or approved after $cursor. The
+     * client merges them by id and continues with the returned cursor.
      *
-     * @return array{comments: array<int, array<string, mixed>>, lastId: int, hasMore: bool, nextBefore: int|null, serverTime: string}
+     * @return array{comments: list<array<string, mixed>>, lastId: int, cursor: string, serverTime: string}
+     */
+    public function getChanges(string $reference, PollCursor $cursor, bool $includePending): array
+    {
+        // Taken before the query, so nothing is saved unseen in between.
+        $next = PollCursor::now();
+        $entities = $this->comments->findChanges($reference, $cursor, $includePending, self::POLL_BATCH_SIZE);
+        if (count($entities) === self::POLL_BATCH_SIZE) {
+            $last = $entities[array_key_last($entities)];
+            $next = new PollCursor($last->getUpdatedAt(), (int) $last->getId());
+        }
+
+        return [
+            'comments' => $this->serializeComments($entities, $this->reactionSummary($this->ids($entities))),
+            'lastId' => max([0, ...$this->ids($entities)]),
+            'cursor' => $next->toString(),
+            'serverTime' => (new DateTimeImmutable())->format(DateTimeInterface::ATOM),
+        ];
+    }
+
+    /**
+     * A cursor-paginated page of root comments (newest first) together with
+     * their oldest replies. Pass $beforeId (the oldest root id already loaded) to
+     * fetch the next, older page via "Load more". A root comment says how many
+     * replies it has (`replyCount`) and, unless all are included, where
+     * getReplies() continues (`moreRepliesAfter`).
+     *
+     * @return array{comments: list<array<string, mixed>>, lastId: int, cursor: string, hasMore: bool, nextBefore: int|null, serverTime: string}
      */
     public function getPage(string $reference, ?int $beforeId, ?int $perPage, bool $includePending): array
     {
+        $cursor = PollCursor::now();
         $perPage = $this->config->clampPageSize($perPage ?? $this->config->pageSize());
 
         // Fetch one extra root to detect whether older pages exist.
@@ -196,27 +223,53 @@ class DiscussionManager
             $roots = array_slice($roots, 0, $perPage);
         }
 
-        $rootIds = array_map(static fn (DiscussionComment $c): int => (int) $c->getId(), $roots);
-        $replies = $this->comments->findRepliesForRoots($rootIds, $includePending);
+        $rootIds = $this->ids($roots);
+        $counts = $this->comments->countReplies($rootIds, $includePending);
+        $popular = array_keys(array_filter($counts, static fn (int $count): bool => $count > self::REPLIES_SIZE));
+        $replies = $this->comments->findRepliesForRoots(array_values(array_diff(array_keys($counts), $popular)), $includePending);
+        $moreRepliesAfter = [];
+        foreach ($popular as $rootId) {
+            $first = $this->comments->findRepliesAfter($reference, $rootId, 0, self::REPLIES_SIZE, $includePending);
+            $moreRepliesAfter[$rootId] = max([0, ...$this->ids($first)]);
+            $replies = [...$replies, ...$first];
+        }
 
-        $entities = array_merge($roots, $replies);
-        $ids = array_map(static fn (DiscussionComment $c): int => (int) $c->getId(), $entities);
-        $summary = $this->reactions->summaryFor($ids, $this->visitor->getToken());
-
-        $comments = [];
-        $lastId = 0;
-        foreach ($entities as $entity) {
-            $comments[] = $this->serializeComment($entity, $summary[(int) $entity->getId()] ?? []);
-            $lastId = max($lastId, (int) $entity->getId());
+        $entities = [...$roots, ...$replies];
+        $comments = $this->serializeComments($entities, $this->reactionSummary($this->ids($entities)));
+        foreach ($rootIds as $index => $rootId) {
+            $comments[$index]['replyCount'] = $counts[$rootId] ?? 0;
+            $comments[$index]['moreRepliesAfter'] = $moreRepliesAfter[$rootId] ?? null;
         }
 
         return [
             'comments' => $comments,
-            'lastId' => $lastId,
+            'lastId' => max([0, ...$this->ids($entities)]),
+            // Where the first poll starts.
+            'cursor' => $cursor->toString(),
             'hasMore' => $hasMore,
             // Oldest root id in this page; the cursor for the next "Load more".
             'nextBefore' => $rootIds === [] ? null : min($rootIds),
             'serverTime' => (new DateTimeImmutable())->format(DateTimeInterface::ATOM),
+        ];
+    }
+
+    /**
+     * The next replies of one root comment, after the id where the loaded ones
+     * end.
+     *
+     * @return array{comments: list<array<string, mixed>>, moreRepliesAfter: int|null}
+     */
+    public function getReplies(string $reference, int $rootId, int $afterId, bool $includePending): array
+    {
+        // One extra to detect whether there are more.
+        $replies = $this->comments->findRepliesAfter($reference, $rootId, $afterId, self::REPLIES_SIZE + 1, $includePending);
+        $hasMore = count($replies) > self::REPLIES_SIZE;
+        $replies = array_slice($replies, 0, self::REPLIES_SIZE);
+        $ids = $this->ids($replies);
+
+        return [
+            'comments' => $this->serializeComments($replies, $this->reactionSummary($ids)),
+            'moreRepliesAfter' => $hasMore ? max([0, ...$ids]) : null,
         ];
     }
 
@@ -236,9 +289,8 @@ class DiscussionManager
      */
     public function getPollUpdates(string $reference, array $commentIds, bool $includePending): array
     {
-        $entities = $this->comments->findVisibleByIds($reference, $commentIds, $includePending);
-        $visibleIds = array_map(static fn (DiscussionComment $comment): int => (int) $comment->getId(), $entities);
-        $summary = $this->reactions->summaryFor($visibleIds, $this->visitor->getToken());
+        $visibleIds = $this->comments->findVisibleIds($reference, $commentIds, $includePending);
+        $summary = $this->reactionSummary($visibleIds);
 
         $updates = [];
         foreach ($visibleIds as $id) {
@@ -268,6 +320,15 @@ class DiscussionManager
             throw new ValidationException('Unknown reaction.');
         }
 
+        // Switching on and off again counts too: each request writes to the database.
+        // Logged-in users are capped at one reaction per emoji per comment.
+        $retryAfter = $this->visitor->isLoggedIn()
+            ? null
+            : $this->spamChecker->reactionRetryAfter($this->visitorKey($request->getClientIp()));
+        if ($retryAfter !== null) {
+            throw new RateLimitException('You are reacting too quickly. Please slow down and try again.', $retryAfter);
+        }
+
         $commentId = (int) $comment->getId();
         $token = $this->visitor->getToken();
         $existing = $this->reactions->findOneFor($commentId, $emoji, $token);
@@ -287,19 +348,10 @@ class DiscussionManager
             $count = max(0, $count - 1);
             $mine = false;
         } else {
-            $ipHash = $this->hashIp($request->getClientIp());
-
-            // Only anonymous additions can inflate counts (logged-in users are
-            // capped at one reaction per emoji per comment), so throttle those.
-            if (! $this->visitor->isLoggedIn() && $this->spamChecker->isReactionFlooding($ipHash)) {
-                throw new ValidationException('You are reacting too quickly. Please slow down and try again.');
-            }
-
             $reaction = (new DiscussionReaction())
                 ->setComment($comment)
                 ->setEmoji($emoji)
-                ->setVisitorToken($token)
-                ->setIpHash($ipHash);
+                ->setVisitorToken($token);
 
             $countAlreadyIncludesMine = false;
             try {
@@ -370,29 +422,47 @@ class DiscussionManager
     }
 
     /**
-     * @param array<string, array{count: int, mine: bool}> $reactionSummary
-     * @return array<string, mixed>
+     * @param DiscussionComment[] $comments
+     * @return list<int>
      */
-    private function serializeComment(DiscussionComment $comment, array $reactionSummary): array
+    private function ids(array $comments): array
     {
-        $data = [
-            'id' => (int) $comment->getId(),
-            'parentId' => $comment->getParent()?->getId(),
-            'author' => $comment->getAuthorName(),
-            'authenticated' => $comment->getAuthor() !== null,
-            'body' => $comment->getBody(),
-            'status' => $comment->getStatus()->value,
-            'createdAt' => $comment->getCreatedAt()->format(DateTimeInterface::ATOM),
-            'reactions' => $this->serializeReactions($reactionSummary),
-        ];
+        return array_values(array_map(static fn (DiscussionComment $comment): int => (int) $comment->getId(), $comments));
+    }
 
-        // Include avatar URL if the user has one configured. Uses Bolt's
-        // thumbnail pipeline (the same /thumbs/… route Bolt renders avatars
-        // with), so it works regardless of how asset packages are configured.
-        $author = $comment->getAuthor();
-        $avatar = $author?->getAvatar();
-        if ($avatar !== null && $avatar !== '') {
-            $data['avatarUrl'] = $this->thumbnails->path($avatar, 64, 64, null, null, 'crop');
+    /**
+     * @param int[] $commentIds
+     * @return array<int, array<string, array{count: int, mine: bool}>>
+     */
+    private function reactionSummary(array $commentIds): array
+    {
+        return $this->reactions->summaryFor($commentIds, $this->visitor->getExistingToken() ?? '');
+    }
+
+    /**
+     * @param DiscussionComment[] $comments
+     * @param array<int, array<string, array{count: int, mine: bool}>> $reactions by comment id
+     * @return list<array<string, mixed>> in the same order
+     */
+    private function serializeComments(array $comments, array $reactions): array
+    {
+        $authorIds = [];
+        foreach ($comments as $comment) {
+            $author = $comment->getAuthor();
+            if ($author !== null) {
+                $authorIds[$author->getId()] = $author->getId();
+            }
+        }
+        $avatars = $this->comments->findAvatars(array_values($authorIds));
+
+        $data = [];
+        foreach ($comments as $comment) {
+            $author = $comment->getAuthor();
+            $data[] = $this->serializeComment(
+                $comment,
+                $reactions[(int) $comment->getId()] ?? [],
+                $author === null ? null : $avatars[$author->getId()] ?? null
+            );
         }
 
         return $data;
@@ -400,31 +470,78 @@ class DiscussionManager
 
     /**
      * @param array<string, array{count: int, mine: bool}> $reactionSummary
-     * @return array<int, array{emoji: string, count: int, mine: bool}>
+     * @return array<string, mixed>
+     */
+    private function serializeComment(DiscussionComment $comment, array $reactionSummary, ?string $avatar): array
+    {
+        $data = [
+            'id' => (int) $comment->getId(),
+            'parentId' => $comment->getParent()?->getId(),
+            // Rows from before invalid UTF-8 was refused must not break the JSON.
+            'author' => mb_scrub($comment->getAuthorName(), 'UTF-8'),
+            'authenticated' => $comment->getAuthor() !== null,
+            'body' => mb_scrub($comment->getBody(), 'UTF-8'),
+            'status' => $comment->getStatus()->value,
+            'createdAt' => $comment->getCreatedAt()->format(DateTimeInterface::ATOM),
+            'reactions' => $this->serializeReactions($reactionSummary),
+        ];
+
+        // Uses Bolt's thumbnail pipeline (the same /thumbs/… route Bolt renders
+        // avatars with), so it works regardless of how asset packages are configured.
+        if ($avatar !== null) {
+            $data['avatarUrl'] = $this->thumbnails->path($avatar, 64, 64, null, null, 'crop');
+        }
+
+        return $data;
+    }
+
+    /**
+     * The configured reactions that somebody has picked, in the configured order.
+     * One that was removed from the configuration cannot be picked any more, so it
+     * is not listed either.
+     *
+     * @param array<string, array{count: int, mine: bool}> $reactionSummary
+     * @return list<array{emoji: string, count: int, mine: bool}>
      */
     private function serializeReactions(array $reactionSummary): array
     {
         $reactions = [];
-        foreach ($reactionSummary as $emoji => $data) {
-            $reactions[] = [
-                'emoji' => $emoji,
-                'count' => $data['count'],
-                'mine' => $data['mine'],
-            ];
+        foreach ($this->config->reactions() as $emoji) {
+            if (isset($reactionSummary[$emoji])) {
+                $reactions[] = [
+                    'emoji' => $emoji,
+                    'count' => $reactionSummary[$emoji]['count'],
+                    'mine' => $reactionSummary[$emoji]['mine'],
+                ];
+            }
         }
 
         return $reactions;
     }
 
-    private function hashIp(?string $ip): ?string
+    /**
+     * Under which key the limits count a visitor: a hash, so no address ends up in
+     * the cache. An IPv6 connection has a whole /64 network, and one key for it.
+     */
+    private function visitorKey(?string $ip): ?string
     {
-        if ($ip === null || $ip === '') {
+        $address = $ip === null ? false : @inet_pton($ip);
+        if ($address === false) {
             return null;
         }
 
-        return hash_hmac('sha256', 'bolt-discussion|' . $ip, $this->ipHashKey);
+        if (mb_strlen($address, '8bit') === 16) {
+            $isIpv4 = str_starts_with($address, "\0\0\0\0\0\0\0\0\0\0\xff\xff");
+            $address = $isIpv4 ? mb_substr($address, 12, null, '8bit') : mb_substr($address, 0, 8, '8bit');
+        }
+
+        return hash_hmac('sha256', 'bolt-discussion|' . bin2hex($address), $this->ipHashKey);
     }
 
+    /**
+     * Form fields arrive as raw bytes. Text that is not UTF-8 would be stored by
+     * SQLite, and then no JSON with it could be written.
+     */
     private function optionalString(mixed $value): string
     {
         if ($value === null) {
@@ -435,10 +552,11 @@ class DiscussionManager
             return $value ? '1' : '';
         }
 
-        if (is_scalar($value) || $value instanceof Stringable) {
-            return (string) $value;
+        $text = is_scalar($value) || $value instanceof Stringable ? (string) $value : null;
+        if ($text === null || ! mb_check_encoding($text, 'UTF-8') || str_contains($text, "\0")) {
+            throw new ValidationException('Invalid comment request.');
         }
 
-        throw new ValidationException('Invalid comment request.');
+        return $text;
     }
 }

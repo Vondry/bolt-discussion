@@ -9,9 +9,9 @@ use Bolt\Discussion\Entity\DiscussionReaction;
 use Bolt\Discussion\Enum\CommentStatus;
 use Bolt\Discussion\Repository\DiscussionCommentRepository;
 use Bolt\Discussion\Repository\DiscussionReactionRepository;
+use Bolt\Discussion\Tests\Support\TestRegistry;
 use Bolt\Entity\User;
 use DateTimeImmutable;
-use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\DriverManager;
 use Doctrine\ORM\EntityManager;
 use Doctrine\ORM\EntityManagerInterface;
@@ -20,8 +20,6 @@ use Doctrine\ORM\Query;
 use Doctrine\ORM\QueryBuilder;
 use Doctrine\ORM\Tools\SchemaTool;
 use Doctrine\Persistence\ManagerRegistry;
-use Doctrine\Persistence\ObjectManager;
-use Doctrine\Persistence\ObjectRepository;
 use PHPUnit\Framework\TestCase;
 use ReflectionProperty;
 
@@ -50,67 +48,7 @@ class DiscussionRepositoryTest extends TestCase
             $this->em->getClassMetadata(DiscussionReaction::class),
         ]);
 
-        $registry = new class($this->em) implements ManagerRegistry {
-            public function __construct(
-                private readonly EntityManagerInterface $em
-            ) {
-            }
-
-            public function getDefaultConnectionName(): string
-            {
-                return 'default';
-            }
-
-            public function getConnection(string|null $name = null): Connection
-            {
-                return $this->em->getConnection();
-            }
-
-            public function getConnections(): array
-            {
-                return ['default' => $this->em->getConnection()];
-            }
-
-            public function getConnectionNames(): array
-            {
-                return ['default' => 'default'];
-            }
-
-            public function getDefaultManagerName(): string
-            {
-                return 'default';
-            }
-
-            public function getManager(string|null $name = null): ObjectManager
-            {
-                return $this->em;
-            }
-
-            public function getManagers(): array
-            {
-                return ['default' => $this->em];
-            }
-
-            public function resetManager(string|null $name = null): ObjectManager
-            {
-                return $this->em;
-            }
-
-            public function getManagerNames(): array
-            {
-                return ['default' => 'default'];
-            }
-
-            public function getRepository(string $persistentObject, string|null $persistentManagerName = null): ObjectRepository
-            {
-                return $this->em->getRepository($persistentObject);
-            }
-
-            public function getManagerForClass(string $class): ?ObjectManager
-            {
-                return $this->em->getMetadataFactory()->isTransient($class) ? null : $this->em;
-            }
-        };
+        $registry = new TestRegistry($this->em);
 
         $this->comments = new DiscussionCommentRepository($registry);
         $this->reactions = new DiscussionReactionRepository($registry);
@@ -150,16 +88,17 @@ class DiscussionRepositoryTest extends TestCase
 
         self::assertSame(
             [$rootNew->getId()],
-            $this->ids($this->comments->findVisibleByIds('demo', [(int) $rootNew->getId(), (int) $pending->getId()]))
+            $this->comments->findVisibleIds('demo', [(int) $rootNew->getId(), (int) $pending->getId()])
         );
         self::assertSame(
             $this->sortedIds($rootNew, $pending),
-            $this->sortedIds(...$this->comments->findVisibleByIds('demo', [(int) $rootNew->getId(), (int) $pending->getId()], true))
+            $this->comments->findVisibleIds('demo', [(int) $rootNew->getId(), (int) $pending->getId()], true)
         );
-        self::assertSame([], $this->comments->findVisibleByIds('demo', []));
+        self::assertSame([], $this->comments->findVisibleIds('demo', []));
 
-        self::assertTrue($this->comments->hasRecentFromIp('hash-demo', new DateTimeImmutable('2026-06-23 09:00:00')));
-        self::assertFalse($this->comments->hasRecentFromIp('missing', new DateTimeImmutable('2026-06-23 09:00:00')));
+        self::assertSame([(int) $rootNew->getId() => 1], $this->comments->countReplies([(int) $rootNew->getId(), (int) $rootOld->getId()]));
+        self::assertSame([], $this->comments->countReplies([]));
+        self::assertSame([], $this->comments->findAvatars([]));
         self::assertSame([$reply->getId()], $this->ids($this->comments->findReplies($rootNew)));
         self::assertSame(3, $this->comments->countPublished('demo'));
 
@@ -170,11 +109,17 @@ class DiscussionRepositoryTest extends TestCase
         self::assertSame(5, $overview[1]['total']);
         self::assertSame(1, $overview[1]['pending']);
 
-        $admin = $this->comments->findForAdmin('demo');
+        self::assertSame(2, $this->comments->countReferences());
+        self::assertSame(1, $this->comments->countPending());
+
         self::assertSame(
-            [$spam->getId(), $pending->getId(), $reply->getId(), $rootNew->getId(), $rootOld->getId()],
-            $this->ids($admin)
+            [$spam->getId(), $pending->getId(), $rootNew->getId(), $rootOld->getId()],
+            $this->ids($this->comments->findRootsForAdmin('demo', 0, 10))
         );
+        self::assertSame(4, $this->comments->countRootsForAdmin('demo'));
+        self::assertSame(5, $this->comments->countForAdmin('demo'));
+        self::assertSame([$reply->getId()], $this->ids($this->comments->findRepliesForAdmin([(int) $rootNew->getId()])));
+        self::assertSame([], $this->comments->findRepliesForAdmin([]));
     }
 
     public function testReactionQueriesSummarizeDeduplicateAndDeleteRows(): void
@@ -183,16 +128,14 @@ class DiscussionRepositoryTest extends TestCase
         $otherComment = $this->comment('demo', 'Other', '2026-06-23 11:00:00');
         $this->flush($comment, $otherComment);
 
-        $mine = $this->reaction($comment, '👍', 'anon:mine', 'ip-a');
-        $other = $this->reaction($comment, '👍', 'anon:other', 'ip-a');
-        $heart = $this->reaction($comment, '❤️', 'anon:other', 'ip-b');
-        $ignored = $this->reaction($otherComment, '👍', 'anon:other', 'ip-c');
+        $mine = $this->reaction($comment, '👍', 'anon:mine');
+        $other = $this->reaction($comment, '👍', 'anon:other');
+        $heart = $this->reaction($comment, '❤️', 'anon:other');
+        $ignored = $this->reaction($otherComment, '👍', 'anon:other');
         $this->flush($mine, $other, $heart, $ignored);
 
         self::assertNull($this->reactions->findOneFor((int) $comment->getId(), '😂', 'anon:mine'));
         self::assertSame($mine->getId(), $this->reactions->findOneFor((int) $comment->getId(), '👍', 'anon:mine')?->getId());
-        self::assertSame(2, $this->reactions->countRecentFromIp('ip-a', new DateTimeImmutable('-1 hour')));
-        self::assertSame(0, $this->reactions->countRecentFromIp('missing', new DateTimeImmutable('-1 hour')));
         self::assertSame([], $this->reactions->summaryFor([], 'anon:mine'));
 
         $summary = $this->reactions->summaryFor([(int) $comment->getId()], 'anon:mine');
@@ -205,11 +148,9 @@ class DiscussionRepositoryTest extends TestCase
         ], $summary);
 
         $this->reactions->deleteForComments([]);
-        self::assertSame(2, $this->reactions->countRecentFromIp('ip-a', new DateTimeImmutable('-1 hour')));
 
         $this->reactions->deleteForComments([(int) $comment->getId()]);
         self::assertSame([], $this->reactions->summaryFor([(int) $comment->getId()], 'anon:mine'));
-        self::assertSame(1, $this->reactions->countRecentFromIp('ip-c', new DateTimeImmutable('-1 hour')));
     }
 
     public function testReferencesOverviewKeepsAlreadyConvertedDateInstances(): void
@@ -287,8 +228,7 @@ class DiscussionRepositoryTest extends TestCase
             ->setAuthorName('Tester')
             ->setBody($body)
             ->setStatus($status)
-            ->setParent($parent)
-            ->setIpHash($reference === 'demo' ? 'hash-demo' : 'hash-other');
+            ->setParent($parent);
 
         $this->setDate($comment, 'createdAt', $createdAt);
         $this->setDate($comment, 'updatedAt', $createdAt);
@@ -296,13 +236,12 @@ class DiscussionRepositoryTest extends TestCase
         return $comment;
     }
 
-    private function reaction(DiscussionComment $comment, string $emoji, string $token, string $ipHash): DiscussionReaction
+    private function reaction(DiscussionComment $comment, string $emoji, string $token): DiscussionReaction
     {
         return (new DiscussionReaction())
             ->setComment($comment)
             ->setEmoji($emoji)
-            ->setVisitorToken($token)
-            ->setIpHash($ipHash);
+            ->setVisitorToken($token);
     }
 
     private function flush(object ...$entities): void
@@ -315,67 +254,7 @@ class DiscussionRepositoryTest extends TestCase
 
     private function registry(): ManagerRegistry
     {
-        return new class($this->em) implements ManagerRegistry {
-            public function __construct(
-                private readonly EntityManagerInterface $em
-            ) {
-            }
-
-            public function getDefaultConnectionName(): string
-            {
-                return 'default';
-            }
-
-            public function getConnection(string|null $name = null): Connection
-            {
-                return $this->em->getConnection();
-            }
-
-            public function getConnections(): array
-            {
-                return ['default' => $this->em->getConnection()];
-            }
-
-            public function getConnectionNames(): array
-            {
-                return ['default' => 'default'];
-            }
-
-            public function getDefaultManagerName(): string
-            {
-                return 'default';
-            }
-
-            public function getManager(string|null $name = null): ObjectManager
-            {
-                return $this->em;
-            }
-
-            public function getManagers(): array
-            {
-                return ['default' => $this->em];
-            }
-
-            public function resetManager(string|null $name = null): ObjectManager
-            {
-                return $this->em;
-            }
-
-            public function getManagerNames(): array
-            {
-                return ['default' => 'default'];
-            }
-
-            public function getRepository(string $persistentObject, string|null $persistentManagerName = null): ObjectRepository
-            {
-                return $this->em->getRepository($persistentObject);
-            }
-
-            public function getManagerForClass(string $class): ?ObjectManager
-            {
-                return $this->em->getMetadataFactory()->isTransient($class) ? null : $this->em;
-            }
-        };
+        return new TestRegistry($this->em);
     }
 
     /**

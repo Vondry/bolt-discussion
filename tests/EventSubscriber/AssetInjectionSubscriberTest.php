@@ -5,7 +5,7 @@ declare(strict_types=1);
 namespace Bolt\Discussion\Tests\EventSubscriber;
 
 use Bolt\Discussion\EventSubscriber\AssetInjectionSubscriber;
-use Bolt\Discussion\Service\VisitorTokenProvider;
+use Bolt\Discussion\Service\BuiltAssets;
 use Bolt\Widget\Injector\RequestZone;
 use PHPUnit\Framework\TestCase;
 use Symfony\Component\HttpFoundation\Request;
@@ -26,10 +26,9 @@ class AssetInjectionSubscriberTest extends TestCase
     {
         $routes = $this->createMock(UrlGeneratorInterface::class);
         $routes->expects(self::never())->method('generate');
-        $visitor = $this->createMock(VisitorTokenProvider::class);
-        $visitor->expects(self::never())->method('applyCookie');
+        $assets = self::createStub(BuiltAssets::class);
 
-        $subscriber = new AssetInjectionSubscriber($routes, $visitor);
+        $subscriber = new AssetInjectionSubscriber($routes, $assets);
 
         $backend = Request::create('/bolt');
         RequestZone::setToRequest($backend, RequestZone::BACKEND);
@@ -44,22 +43,21 @@ class AssetInjectionSubscriberTest extends TestCase
         self::assertSame('<html><body>No comments here</body></html>', $response->getContent());
     }
 
-    public function testInjectsAssetsIntoHeadAndBodyAndAppliesVisitorCookie(): void
+    public function testInjectsAssetsIntoHeadAndBody(): void
     {
-        $routes = $this->createMock(UrlGeneratorInterface::class);
+        $routes = self::createStub(UrlGeneratorInterface::class);
         $routes->method('generate')->willReturnCallback(static fn (string $route, array $params): string => match ($params['file'] ?? null) {
             'discussion.css' => '/discussion/asset/discussion.css?x=<1>',
             'discussion.js' => '/discussion/asset/discussion.js?x=<2>',
             default => self::fail('Unexpected asset requested.'),
         });
-        $visitor = $this->createMock(VisitorTokenProvider::class);
-        $visitor->expects(self::once())->method('applyCookie');
+        $assets = self::createStub(BuiltAssets::class);
 
         $request = Request::create('/');
         RequestZone::setToRequest($request, RequestZone::FRONTEND);
         $response = new Response('<html><head></head><body><div class="bolt-discussion"></div></body></html>');
 
-        (new AssetInjectionSubscriber($routes, $visitor))->onResponse($this->event($request, $response));
+        (new AssetInjectionSubscriber($routes, $assets))->onResponse($this->event($request, $response));
 
         $content = (string) $response->getContent();
         self::assertStringContainsString('<link rel="stylesheet" href="/discussion/asset/discussion.css?x=&lt;1&gt;">', $content);
@@ -70,18 +68,17 @@ class AssetInjectionSubscriberTest extends TestCase
 
     public function testInjectsAssetsWhenPageHasNoHeadOrBodyTags(): void
     {
-        $routes = $this->createMock(UrlGeneratorInterface::class);
+        $routes = self::createStub(UrlGeneratorInterface::class);
         $routes->method('generate')->willReturnCallback(
             static fn (string $route, array $params): string => '/assets/' . (is_string($params['file'] ?? null) ? $params['file'] : '')
         );
-        $visitor = $this->createMock(VisitorTokenProvider::class);
-        $visitor->expects(self::once())->method('applyCookie');
+        $assets = self::createStub(BuiltAssets::class);
 
         $request = Request::create('/');
         RequestZone::setToRequest($request, RequestZone::FRONTEND);
         $response = new Response('<div class="bolt-discussion"></div>');
 
-        (new AssetInjectionSubscriber($routes, $visitor))->onResponse($this->event($request, $response));
+        (new AssetInjectionSubscriber($routes, $assets))->onResponse($this->event($request, $response));
 
         self::assertSame(
             '<link rel="stylesheet" href="/assets/discussion.css"><div class="bolt-discussion"></div><script type="module" src="/assets/discussion.js"></script>',

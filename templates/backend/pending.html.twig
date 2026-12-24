@@ -1,0 +1,30 @@
+{% extends '@bolt/_base/layout.html.twig' %}
+{% import '@bolt/_macro/_macro.html.twig' as macro %}
+{% set d_domain = 'bolt_discussion' %}
+
+{% block stylesheets %}
+    {{ parent() }}
+    {% include '@bolt-discussion/backend/_badges.html.twig' %}
+{% endblock %}
+
+{% block title %}
+    {{ macro.icon('comments') }} {{ 'Pending comments'|trans({}, d_domain) }}
+{% endblock title %}
+
+{% block main %}
+    {% import '@bolt-discussion/backend/_comment.html.twig' as admin %}
+
+    <p><a href="{{ path('bolt_discussion_admin') }}">&larr; {{ 'All discussions'|trans({}, d_domain) }}</a></p>
+    <h1>{{ macro.icon('comments') }} {{ 'Pending comments'|trans({}, d_domain) }}</h1>
+
+    {% for comment in comments %}
+        <p class="mb-1">
+            <a href="{{ path('bolt_discussion_admin_thread', { reference: comment.reference }) }}"><code>{{ comment.reference }}</code></a>
+        </p>
+        {{ admin.comment_card(comment, {}, comment.reference, comment.isReply, false, 'pending') }}
+    {% else %}
+        <p>{{ 'No comments are waiting for approval.'|trans({}, d_domain) }}</p>
+    {% endfor %}
+
+    {{ pager(comments, template = '@bolt/helpers/_pager_bootstrap.html.twig', class = 'justify-content-center') }}
+{% endblock main %}

@@ -59,20 +59,15 @@
                             {% endfor %}
 
                             <div class="bolt-discussion__react-add">
+                                {# The script builds the picker when it is opened. #}
                                 <button class="bolt-discussion__react-add-btn"
                                         type="button"
                                         aria-label="{{ options.labels.addReaction }}"
+                                        aria-haspopup="true"
+                                        aria-expanded="false"
                                         data-bd-picker>
                                     {{ ui.icon('smile') }}
                                 </button>
-                                <div class="bolt-discussion__picker" hidden>
-                                    {% for emoji in options.reactions %}
-                                        <button class="bolt-discussion__picker-option"
-                                                type="button"
-                                                data-bd-comment-id="{{ comment.id }}"
-                                                data-bd-reaction="{{ emoji }}">{{ emoji }}</button>
-                                    {% endfor %}
-                                </div>
                             </div>
                         </div>
                     {% endif %}
@@ -140,42 +135,49 @@
      data-replies-enabled="{{ repliesEnabled ? '1' : '0' }}"
      data-require-name="{{ requireName ? '1' : '0' }}"
      data-max-length="{{ maxLength }}"
+     data-closed="{{ closed ? '1' : '0' }}"
      data-can-moderate="{{ canModerate ? '1' : '0' }}"
      data-locale="{{ locale }}"
      data-i18n="{{ labels|json_encode }}">
     {% if title %}<h2 class="bolt-discussion__title">{{ title }}</h2>{% endif %}
 
-    <form class="bolt-discussion__form" data-bd-composer>
-        <div class="bolt-discussion__form-fields">
-            {% if not canModerate %}
-                <input class="bolt-discussion__input"
-                       type="text"
-                       placeholder="{{ labels.name }}"
-                       autocomplete="name"
-                       data-bd-name
-                       {{ requireName ? 'required' : '' }}>
-            {% endif %}
-            <textarea class="bolt-discussion__textarea"
-                      placeholder="{{ labels.commentPlaceholder }}"
-                      maxlength="{{ maxLength }}"
-                      rows="3"
-                      required
-                      data-bd-body></textarea>
-        </div>
-        <input class="bolt-discussion__honeypot"
-               type="text"
-               name="website"
-               tabindex="-1"
-               autocomplete="off"
-               aria-hidden="true"
-               data-bd-honeypot>
-        <div class="bolt-discussion__error" hidden data-bd-error></div>
-        <div class="bolt-discussion__form-footer">
-            <button class="bolt-discussion__btn bolt-discussion__btn--primary"
-                    type="submit"
-                    data-bd-submit>{{ labels.post }}</button>
-        </div>
-    </form>
+    {% if closed %}
+        <p class="bolt-discussion__closed">{{ labels.closed }}</p>
+    {% else %}
+        <form class="bolt-discussion__form" data-bd-composer>
+            <div class="bolt-discussion__form-fields">
+                {% if not canModerate %}
+                    <input class="bolt-discussion__input"
+                           type="text"
+                           placeholder="{{ labels.name }}"
+                           aria-label="{{ labels.name }}"
+                           autocomplete="name"
+                           data-bd-name
+                           {{ requireName ? 'required' : '' }}>
+                {% endif %}
+                <textarea class="bolt-discussion__textarea"
+                          placeholder="{{ labels.commentPlaceholder }}"
+                          aria-label="{{ labels.commentPlaceholder }}"
+                          maxlength="{{ maxLength }}"
+                          rows="3"
+                          required
+                          data-bd-body></textarea>
+            </div>
+            <input class="bolt-discussion__honeypot"
+                   type="text"
+                   name="website"
+                   tabindex="-1"
+                   autocomplete="off"
+                   aria-hidden="true"
+                   data-bd-honeypot>
+            <div class="bolt-discussion__error" role="alert" hidden data-bd-error></div>
+            <div class="bolt-discussion__form-footer">
+                <button class="bolt-discussion__btn bolt-discussion__btn--primary"
+                        type="submit"
+                        data-bd-submit>{{ labels.post }}</button>
+            </div>
+        </form>
+    {% endif %}
 
     <div class="bolt-discussion__list" data-bd-list>
         {% for thread in initialThreads %}

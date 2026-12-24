@@ -10,16 +10,17 @@ use Symfony\Bundle\SecurityBundle\Security;
 use Symfony\Component\HttpFoundation\Cookie;
 use Symfony\Component\HttpFoundation\RequestStack;
 use Symfony\Component\HttpFoundation\Response;
+use Symfony\Contracts\Service\ResetInterface;
 
 /**
  * Identifies the current visitor for reaction de-duplication:
  *  - logged-in Bolt users are identified by "user:<id>"
- *  - anonymous visitors get an opaque, long-lived "bd_visitor" cookie token
+ *  - anonymous visitors get an opaque, long-lived "bd_visitor" cookie token with their first
+ *    reaction, not for reading a page
  */
-class VisitorTokenProvider
+class VisitorTokenProvider implements ResetInterface
 {
     private const COOKIE_NAME = 'bd_visitor';
-    private const HEADER_NAME = 'X-BD-Visitor';
 
     private ?string $token = null;
     private ?string $issuedAnonymousToken = null;
@@ -30,7 +31,10 @@ class VisitorTokenProvider
     ) {
     }
 
-    public function getToken(): string
+    /**
+     * The token of a visitor who has one, or null: such a visitor cannot have reactions yet.
+     */
+    public function getExistingToken(): ?string
     {
         if ($this->token !== null) {
             return $this->token;
@@ -41,32 +45,39 @@ class VisitorTokenProvider
             return $this->token = 'user:' . $user->getId();
         }
 
-        // Anonymous visitors are identified by a 32-char hex id, namespaced under
-        // "anon:" so a forged value can never collide with the "user:<id>"
-        // namespace and impersonate a logged-in user's bucket.
-        $request = $this->requestStack->getCurrentRequest();
-
-        // 1) Server-issued cookie (preferred): consistent for the server-rendered
-        //    first page, and set for a year.
-        $cookie = $request?->cookies->get(self::COOKIE_NAME);
+        // Anonymous visitors are identified by a 32-char hex id, namespaced under "anon:" so a
+        // forged value can never collide with the "user:<id>" namespace and impersonate a
+        // logged-in user's bucket.
+        $cookie = $this->requestStack->getCurrentRequest()?->cookies->get(self::COOKIE_NAME);
         if (is_string($cookie) && $this->isValidId($cookie)) {
             return $this->token = 'anon:' . $cookie;
         }
 
-        // 2) The visitor's localStorage id, sent as a header. Lets a returning
-        //    visitor's identity — and so their "did I react?" state — survive even
-        //    if the cookie was cleared. We re-issue it as the cookie to converge.
-        $header = $request?->headers->get(self::HEADER_NAME);
-        if (is_string($header) && $this->isValidId($header)) {
-            $this->issuedAnonymousToken = $header;
+        return null;
+    }
 
-            return $this->token = 'anon:' . $header;
+    /**
+     * The visitor's token; a new visitor gets one, which applyCookie() sends.
+     */
+    public function getToken(): string
+    {
+        $token = $this->getExistingToken();
+        if ($token !== null) {
+            return $token;
         }
 
-        // 3) Brand-new visitor: mint a fresh id (persisted via the cookie).
         $this->issuedAnonymousToken = bin2hex(random_bytes(16));
 
         return $this->token = 'anon:' . $this->issuedAnonymousToken;
+    }
+
+    /**
+     * Forgets the visitor after the request, in processes that handle more than one.
+     */
+    public function reset(): void
+    {
+        $this->token = null;
+        $this->issuedAnonymousToken = null;
     }
 
     /**
@@ -92,7 +103,7 @@ class VisitorTokenProvider
 
     private function isValidId(string $value): bool
     {
-        return preg_match('/^[a-f0-9]{32}$/', $value) === 1;
+        return preg_match('/\A[a-f0-9]{32}\z/', $value) === 1;
     }
 
     public function isLoggedIn(): bool
