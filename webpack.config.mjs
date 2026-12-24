@@ -23,10 +23,6 @@ Encore
     .enableSassLoader((options) => {
         options.sassOptions.style = Encore.isProduction() ? 'compressed' : 'expanded';
     })
-    // Babel 8 dropped preset-env's useBuiltIns/corejs; the plugin injects the polyfills instead.
-    .configureBabel((config) => {
-        config.plugins.push(['babel-plugin-polyfill-corejs3', { method: 'usage-global', version: '3.36' }]);
-    })
     .enableSourceMaps(!Encore.isProduction())
 ;
 

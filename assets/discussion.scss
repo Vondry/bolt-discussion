@@ -21,14 +21,14 @@
 
     /* Palette */
     --bd-color-text: #0f172a;
-    --bd-color-muted: #64748b;
+    --bd-color-muted: #5b6a80;
     --bd-color-surface: #ffffff;
     --bd-color-surface-alt: #f1f5f9;
     --bd-color-border: #e2e8f0;
-    --bd-color-accent: #6366f1;
+    --bd-color-accent: #4f46e5;
     --bd-color-accent-contrast: #ffffff;
-    --bd-color-accent-soft: rgba(99, 102, 241, 0.12);
-    --bd-color-danger: #ef4444;
+    --bd-color-accent-soft: rgba(79, 70, 229, 0.12);
+    --bd-color-danger: #c81e1e;
     --bd-color-pending-bg: #fef3c7;
     --bd-color-pending-text: #92400e;
 
@@ -328,6 +328,21 @@
         &:hover { text-decoration: underline; }
     }
 
+    &__more-replies {
+        align-self: flex-start;
+        font: inherit;
+        font-size: var(--bd-font-size-sm);
+        font-weight: 600;
+        color: var(--bd-color-accent);
+        background: transparent;
+        border: 0;
+        padding: 0.2rem 0;
+        cursor: pointer;
+
+        &:hover { text-decoration: underline; }
+        &:disabled { opacity: 0.55; cursor: not-allowed; }
+    }
+
     &__replies-chevron {
         font-size: 0.85em;
         transition: transform var(--bd-transition);
@@ -418,6 +433,21 @@
         color: var(--bd-color-danger);
         font-size: var(--bd-font-size-sm);
         margin-top: 0.4rem;
+    }
+
+    &__closed {
+        margin: 0;
+        color: var(--bd-color-muted);
+    }
+
+    /* Read by screen readers only. */
+    &__status {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        overflow: hidden;
+        clip-path: inset(50%);
+        white-space: nowrap;
     }
 
     /* Honeypot: visually and semantically hidden, reachable by bots. */
