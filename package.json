@@ -17,7 +17,7 @@
     "@babel/preset-env": "^8.1.5",
     "@symfony/webpack-encore": "^7.2.1",
     "jsdom": "^31.3.0",
-    "sass": "^1.109.0",
+    "sass": "^2.2.0",
     "sass-loader": "^17.2.0",
     "webpack": "^5.114.1",
     "webpack-cli": "^7.3.3"
