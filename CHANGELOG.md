@@ -6,6 +6,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [2.2.0] - 2026-12-24
+
 ### Upgrade notes
 
 - **Create and run a migration** (`bin/console doctrine:migrations:diff`, then `migrate`): there is
