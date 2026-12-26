@@ -6,6 +6,19 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [2.2.1] - 2026-12-26
+
+### Changed
+
+- On Symfony 6, `symfony/rate-limiter` 6.4.51 or newer is required.
+
+### Development
+
+- Tested on PHP 8.6 too.
+- Development dependencies updated: PHPStan 2.4.1 and ECS 13.3.28.
+- Build tools updated: Sass 2.3, webpack 5.114.4 and webpack-cli 7.3.4. The built files are
+  unchanged.
+
 ## [2.2.0] - 2026-12-24
 
 ### Upgrade notes
