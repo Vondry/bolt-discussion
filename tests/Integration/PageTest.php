@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Bolt\Discussion\Tests\Integration;
 
 use Bolt\Discussion\Controller\AssetController;
+use Bolt\Discussion\Entity\DiscussionReaction;
 use Bolt\Discussion\EventSubscriber\AssetInjectionSubscriber;
 use Bolt\Discussion\Service\DiscussionConfig;
 use Bolt\Discussion\Service\VisitorTokenProvider;
@@ -165,6 +166,34 @@ class PageTest extends TestCase
         self::assertSame([], $response->headers->getCookies());
     }
 
+    public function testPageWithSomethingPersonalIsNotForSharedCaches(): void
+    {
+        $visitor = ['bd_visitor' => str_repeat('a', 32)];
+        $app = new TestApp();
+        $comment = $app->comment('Hello');
+        $app->comment('Elsewhere', 'other');
+        $app->save((new DiscussionReaction())->setComment($comment)->setEmoji('👍')->setVisitorToken('anon:' . $visitor['bd_visitor']));
+
+        $own = $this->cacheControl($app, 'demo', $visitor);
+        self::assertStringContainsString('private', $own, 'The page shows which reactions are of this visitor.');
+        self::assertStringNotContainsString('public', $own);
+        self::assertStringNotContainsString('s-maxage', $own);
+
+        // Everything else stays cacheable.
+        foreach ([
+            'nobody known' => $this->cacheControl($app, 'demo', []),
+            'somebody else' => $this->cacheControl($app, 'demo', ['bd_visitor' => str_repeat('b', 32)]),
+            'a page without own reactions' => $this->cacheControl($app, 'other', $visitor),
+        ] as $who => $cacheControl) {
+            self::assertStringContainsString('public', $cacheControl, $who);
+            self::assertStringContainsString('s-maxage=600', $cacheControl, $who);
+        }
+
+        // Pending comments and a token.
+        $member = new TestApp(user: TestApp::user('jane'));
+        self::assertStringContainsString('private', $this->cacheControl($member, 'demo', []));
+    }
+
     /**
      * @return iterable<string, array{mixed, int}>
      */
@@ -181,6 +210,22 @@ class PageTest extends TestCase
     public function testPollIntervalHasALowerLimit(mixed $configured, int $expected): void
     {
         self::assertSame($expected, (new TestApp(['poll_interval' => $configured]))->get(DiscussionConfig::class)->pollInterval());
+    }
+
+    /**
+     * Cache-Control of a page with a discussion, on a site that lets shared caches keep its pages.
+     *
+     * @param array<string, string> $cookies
+     */
+    private function cacheControl(TestApp $app, string $reference, array $cookies): string
+    {
+        $app->get(VisitorTokenProvider::class)->reset();
+        $request = $app->enter(Request::create('/', cookies: $cookies));
+        $response = new Response($app->get(DiscussionExtension::class)->render($app->twig, $reference));
+        $response->setPublic();
+        $response->setSharedMaxAge(600);
+
+        return (string) $app->respond(self::createStub(HttpKernelInterface::class), $request, $response)->headers->get('Cache-Control');
     }
 
     private function inject(TestApp $app, string $html, string $contentType = 'text/html; charset=UTF-8', bool $rendered = false): string

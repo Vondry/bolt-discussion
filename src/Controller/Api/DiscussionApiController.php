@@ -178,7 +178,7 @@ class DiscussionApiController extends ExtensionController
         if ($this->isClosedForMaintenance()) {
             return $this->maintenance($request);
         }
-        if ($comment->getStatus() !== CommentStatus::Published) {
+        if (! $this->isShown($comment) || $this->isOpen($comment->getReference(), $request) === null) {
             return $this->error($request, 'Comment not available.', Response::HTTP_NOT_FOUND);
         }
 
@@ -206,6 +206,17 @@ class DiscussionApiController extends ExtensionController
         $isOpen = is_string($signature) ? $this->signer->isOpen($reference, $signature) : null;
 
         return $isOpen ?? ($this->discussionConfig->requireSignedReference() ? null : true);
+    }
+
+    /**
+     * Whether everybody can see the comment. A reply is shown only below its root.
+     */
+    private function isShown(DiscussionComment $comment): bool
+    {
+        $root = $comment->getParent();
+
+        return $comment->getStatus() === CommentStatus::Published
+            && ($root === null || $root->getStatus() === CommentStatus::Published);
     }
 
     private function isClosedForMaintenance(): bool

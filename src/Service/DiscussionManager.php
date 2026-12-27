@@ -21,6 +21,7 @@ use Doctrine\ORM\EntityManagerInterface;
 use Stringable;
 use Symfony\Component\DependencyInjection\Attribute\Autowire;
 use Symfony\Component\HttpFoundation\Request;
+use Symfony\Component\Security\Core\Role\RoleHierarchyInterface;
 
 /**
  * Orchestrates reading and writing discussions: validation, one-level threading,
@@ -35,6 +36,31 @@ class DiscussionManager
      */
     private const REPLIES_SIZE = 20;
 
+    /**
+     * Replies that the root comments of a page share, so many popular ones do not make it huge.
+     */
+    private const REPLIES_PER_PAGE = 60;
+
+    /**
+     * What each root comment gets at least.
+     */
+    private const MIN_REPLIES_SIZE = 3;
+
+    /**
+     * What the database can store.
+     */
+    private const MAX_NAME_LENGTH = 191;
+
+    /**
+     * No id has more digits.
+     */
+    private const MAX_ID_LENGTH = 20;
+
+    /**
+     * Who gets the staff badge: those who may moderate, see VisitorTokenProvider::isModerator().
+     */
+    private const STAFF_ROLE = 'ROLE_EDITOR';
+
     public function __construct(
         private readonly EntityManagerInterface $em,
         private readonly DiscussionCommentRepository $comments,
@@ -45,6 +71,7 @@ class DiscussionManager
         private readonly ThumbnailHelper $thumbnails,
         #[Autowire(param: 'kernel.secret')]
         private readonly string $ipHashKey,
+        private readonly RoleHierarchyInterface $roles,
     ) {
     }
 
@@ -58,19 +85,23 @@ class DiscussionManager
             throw new ValidationException('Invalid discussion reference.');
         }
 
-        $body = mb_trim($this->optionalString($input['body'] ?? null));
-        if ($body === '') {
-            throw new ValidationException('Comment cannot be empty.');
-        }
+        // Lengths come first: without PCRE's JIT, the mb_trim() of PHP 8.2 and 8.3 (a polyfill)
+        // takes seconds for some thousand spaces.
+        $body = $this->optionalString($input['body'] ?? null);
         if (mb_strlen($body) > $this->config->maxLength()) {
             throw new ValidationException('Comment is too long (max %max% characters).', ['%max%' => $this->config->maxLength()]);
         }
+        $body = mb_trim($body);
+        if ($body === '') {
+            throw new ValidationException('Comment cannot be empty.');
+        }
 
         $user = $this->visitor->getUser();
-        $authorName = mb_trim($this->optionalString($input['authorName'] ?? null));
+        $authorName = mb_trim(mb_substr($this->optionalString($input['authorName'] ?? null), 0, self::MAX_NAME_LENGTH));
         if ($user !== null) {
+            // Whatever the request sends: an account can't write under the name of somebody else.
             $displayName = $user->getDisplayName();
-            $authorName = $authorName !== '' ? $authorName : ($displayName !== '' ? $displayName : $user->getUserIdentifier());
+            $authorName = $displayName !== '' ? $displayName : $user->getUserIdentifier();
         } elseif ($authorName === '' && $this->config->requireName()) {
             throw new ValidationException('Please provide your name.');
         } elseif ($authorName === '') {
@@ -112,7 +143,7 @@ class DiscussionManager
             ->setReference($reference)
             ->setParent($parent)
             ->setAuthor($user)
-            ->setAuthorName(mb_substr($authorName, 0, 191))
+            ->setAuthorName(mb_substr($authorName, 0, self::MAX_NAME_LENGTH))
             ->setBody($body)
             ->setStatus($status);
 
@@ -136,15 +167,13 @@ class DiscussionManager
      */
     public function deleteComment(DiscussionComment $comment): void
     {
-        $replies = $comment->isReply() ? [] : $this->comments->findReplies($comment);
-
-        $this->reactions->deleteForComments($this->ids([$comment, ...$replies]));
-        foreach ($replies as $reply) {
-            $this->em->remove($reply);
-        }
-        $this->em->remove($comment);
-
-        $this->em->flush();
+        $this->em->wrapInTransaction(function () use ($comment): void {
+            $this->reactions->deleteForThread($comment);
+            if (! $comment->isReply()) {
+                $this->comments->deleteReplies($comment);
+            }
+            $this->em->remove($comment);
+        });
     }
 
     public function setStatus(DiscussionComment $comment, CommentStatus $status): void
@@ -153,9 +182,7 @@ class DiscussionManager
 
         // Replies appear and disappear with their root, so for polls they change with it.
         if (! $comment->isReply()) {
-            foreach ($this->comments->findReplies($comment) as $reply) {
-                $reply->touch();
-            }
+            $this->comments->touchReplies($comment);
         }
 
         $this->em->flush();
@@ -205,7 +232,8 @@ class DiscussionManager
     /**
      * A cursor-paginated page of root comments (newest first) together with
      * their oldest replies. Pass $beforeId (the oldest root id already loaded) to
-     * fetch the next, older page via "Load more". A root comment says how many
+     * fetch the next, older page via "Load more". $perPage can make the page smaller
+     * than the site has configured, not larger. A root comment says how many
      * replies it has (`replyCount`) and, unless all are included, where
      * getReplies() continues (`moreRepliesAfter`).
      *
@@ -214,7 +242,7 @@ class DiscussionManager
     public function getPage(string $reference, ?int $beforeId, ?int $perPage, bool $includePending): array
     {
         $cursor = PollCursor::now();
-        $perPage = $this->config->clampPageSize($perPage ?? $this->config->pageSize());
+        $perPage = min($this->config->clampPageSize($perPage ?? $this->config->pageSize()), $this->config->pageSize());
 
         // Fetch one extra root to detect whether older pages exist.
         $roots = $this->comments->findRootsPage($reference, $beforeId, $perPage + 1, $includePending);
@@ -225,13 +253,17 @@ class DiscussionManager
 
         $rootIds = $this->ids($roots);
         $counts = $this->comments->countReplies($rootIds, $includePending);
-        $popular = array_keys(array_filter($counts, static fn (int $count): bool => $count > self::REPLIES_SIZE));
-        $replies = $this->comments->findRepliesForRoots(array_values(array_diff(array_keys($counts), $popular)), $includePending);
+        $limit = min(self::REPLIES_SIZE, max(self::MIN_REPLIES_SIZE, intdiv(self::REPLIES_PER_PAGE, max(1, count($counts)))));
+        $replies = max([0, ...$counts]) <= $limit
+            ? $this->comments->findRepliesForRoots(array_keys($counts), $includePending)
+            : $this->comments->findFirstReplies(array_keys($counts), $limit, $includePending);
         $moreRepliesAfter = [];
-        foreach ($popular as $rootId) {
-            $first = $this->comments->findRepliesAfter($reference, $rootId, 0, self::REPLIES_SIZE, $includePending);
-            $moreRepliesAfter[$rootId] = max([0, ...$this->ids($first)]);
-            $replies = [...$replies, ...$first];
+        foreach ($replies as $reply) {
+            // The replies are in the order of their ids.
+            $rootId = (int) $reply->getParent()?->getId();
+            if (($counts[$rootId] ?? 0) > $limit) {
+                $moreRepliesAfter[$rootId] = (int) $reply->getId();
+            }
         }
 
         $entities = [...$roots, ...$replies];
@@ -389,6 +421,9 @@ class DiscussionManager
         }
 
         if (is_string($parentId)) {
+            if (mb_strlen($parentId) > self::MAX_ID_LENGTH) {
+                throw new ValidationException('The comment you are replying to no longer exists.');
+            }
             $parentId = mb_trim($parentId);
             if ($parentId === '' || $parentId === '0') {
                 return null;
@@ -453,7 +488,7 @@ class DiscussionManager
                 $authorIds[$author->getId()] = $author->getId();
             }
         }
-        $avatars = $this->comments->findAvatars(array_values($authorIds));
+        $authors = $this->comments->findAuthors(array_values($authorIds));
 
         $data = [];
         foreach ($comments as $comment) {
@@ -461,7 +496,7 @@ class DiscussionManager
             $data[] = $this->serializeComment(
                 $comment,
                 $reactions[(int) $comment->getId()] ?? [],
-                $author === null ? null : $avatars[$author->getId()] ?? null
+                $author === null ? null : $authors[$author->getId()] ?? null
             );
         }
 
@@ -470,16 +505,18 @@ class DiscussionManager
 
     /**
      * @param array<string, array{count: int, mine: bool}> $reactionSummary
+     * @param array{username: string, avatar: string, roles: list<string>}|null $author the account, if there is one
      * @return array<string, mixed>
      */
-    private function serializeComment(DiscussionComment $comment, array $reactionSummary, ?string $avatar): array
+    private function serializeComment(DiscussionComment $comment, array $reactionSummary, ?array $author): array
     {
         $data = [
             'id' => (int) $comment->getId(),
             'parentId' => $comment->getParent()?->getId(),
             // Rows from before invalid UTF-8 was refused must not break the JSON.
             'author' => mb_scrub($comment->getAuthorName(), 'UTF-8'),
-            'authenticated' => $comment->getAuthor() !== null,
+            // The staff badge depends on this, in the templates of themes too.
+            'authenticated' => in_array(self::STAFF_ROLE, $this->roles->getReachableRoleNames($author['roles'] ?? []), true),
             'body' => mb_scrub($comment->getBody(), 'UTF-8'),
             'status' => $comment->getStatus()->value,
             'createdAt' => $comment->getCreatedAt()->format(DateTimeInterface::ATOM),
@@ -488,7 +525,8 @@ class DiscussionManager
 
         // Uses Bolt's thumbnail pipeline (the same /thumbs/… route Bolt renders
         // avatars with), so it works regardless of how asset packages are configured.
-        if ($avatar !== null) {
+        $avatar = $author['avatar'] ?? '';
+        if ($avatar !== '') {
             $data['avatarUrl'] = $this->thumbnails->path($avatar, 64, 64, null, null, 'crop');
         }
 

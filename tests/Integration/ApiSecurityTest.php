@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Bolt\Discussion\Tests\Integration;
 
+use Bolt\Discussion\Enum\CommentStatus;
 use Bolt\Discussion\Tests\Support\RecordingCsrfTokenManager;
 use Bolt\Discussion\Tests\Support\TestApp;
 use Bolt\Discussion\Twig\DiscussionExtension;
@@ -43,6 +44,54 @@ class ApiSecurityTest extends TestCase
 
         self::assertSame(422, $app->api()->create('demo', $request)->getStatusCode());
         self::assertSame(0, $this->storedComments($app));
+    }
+
+    /**
+     * @return iterable<string, array{array<string, string>, string}>
+     */
+    public static function endlessSpaces(): iterable
+    {
+        yield 'text' => [['body' => 'Hi' . str_repeat(' ', 2000)], 'Comment is too long (max 2000 characters).'];
+        yield 'name' => [['authorName' => str_repeat(' ', 200) . 'Jo'], 'Please provide your name.'];
+        yield 'comment to reply to' => [['parentId' => str_repeat(' ', 200) . '1'], 'The comment you are replying to no longer exists.'];
+    }
+
+    /**
+     * The time that `mb_trim()` needs on PHP 8.2 and 8.3 without PCRE's JIT grows with the square
+     * of the spaces, so it must not see more than a field may have.
+     *
+     * @param array<string, string> $input
+     */
+    #[DataProvider('endlessSpaces')]
+    public function testLengthIsLimitedBeforeSpacesAreTrimmed(array $input, string $error): void
+    {
+        $app = new TestApp(self::UNSIGNED);
+        $app->comment('Hello');
+
+        $response = $app->api()->create('demo', $app->post('/x', $input + ['body' => 'Hi', 'authorName' => 'Jo']));
+
+        self::assertSame(422, $response->getStatusCode());
+        self::assertSame(['error' => $error], json_decode((string) $response->getContent(), true));
+        self::assertSame(1, $this->storedComments($app));
+    }
+
+    public function testSpacesAroundTheInputAreTrimmed(): void
+    {
+        $app = new TestApp(self::UNSIGNED + ['max_length' => 10]);
+        $parent = $app->comment('Hello');
+
+        $response = $app->api()->create('demo', $app->post('/x', [
+            'body' => "\n Hi\n\u{00A0}",
+            'authorName' => "  Jo\u{3000}",
+            'parentId' => ' ' . $parent->getId() . ' ',
+            'website' => "\u{00A0} ",
+        ]));
+
+        self::assertSame(201, $response->getStatusCode());
+        self::assertSame(
+            [['body' => 'Hi', 'authorName' => 'Jo', 'parent_id' => $parent->getId()]],
+            $app->em->getConnection()->fetchAllAssociative('SELECT body, authorName, parent_id FROM bolt_discussion_comment WHERE id > 1')
+        );
     }
 
     public function testStoredCommentThatIsNotUtf8DoesNotBreakThePageOrTheApi(): void
@@ -141,6 +190,28 @@ class ApiSecurityTest extends TestCase
         self::assertSame(201, $post('::ffff:203.0.113.6')->getStatusCode(), 'So has another IPv4 address.');
     }
 
+    /**
+     * @return iterable<string, array{string}>
+     */
+    public static function unreadableAddresses(): iterable
+    {
+        yield 'nginx on a unix socket' => ['unix:'];
+        yield 'none' => [''];
+    }
+
+    #[DataProvider('unreadableAddresses')]
+    public function testVisitorsWithoutAReadableAddressShareOneLimit(string $address): void
+    {
+        $app = new TestApp(self::UNSIGNED + ['reaction_rate_limit' => 1]);
+        $comment = $app->comment('Hello');
+        $post = static fn (): int => $app->api()->create('demo', $app->post('/x', ['body' => 'Hi', 'authorName' => 'Jo'], $address))->getStatusCode();
+        $react = static fn (): int => $app->api()->reaction($comment, $app->post('/x', ['emoji' => '👍'], $address))->getStatusCode();
+
+        self::assertSame([201, 429], [$post(), $post()]);
+        self::assertSame([200, 429], [$react(), $react()]);
+        self::assertStringContainsString('trusted_proxies', $app->logger->records[0] ?? '');
+    }
+
     public function testCommentThatIsNotStoredYetCountsForTheLimit(): void
     {
         $app = new TestApp(self::UNSIGNED);
@@ -164,6 +235,38 @@ class ApiSecurityTest extends TestCase
         }
 
         self::assertSame([200, 200, 200, 200, 200, 429, 429], $statuses);
+    }
+
+    public function testReactionNeedsTheSignatureOfTheDiscussion(): void
+    {
+        $app = new TestApp();
+        $comment = $app->comment('For members only', 'members');
+        $app->comment('Hello');
+        $react = static fn (string $url): int => $app->api()->reaction($comment, $app->post($url, ['emoji' => '👍']))->getStatusCode();
+
+        self::assertSame(404, $react('/x'));
+        self::assertSame(404, $react($this->attribute($app, 'demo', 'reaction-url-template')), 'The signature of another discussion.');
+        self::assertSame(0, $this->storedReactions($app));
+
+        self::assertSame(200, $react($this->attribute($app, 'members', 'reaction-url-template')));
+        // Scripts of a theme, and pages from a cache, may only know the URL of the list.
+        self::assertSame(200, $react('/x?' . parse_url($this->listUrl($app, 'members'), PHP_URL_QUERY)));
+        self::assertSame(200, $react('/x?' . parse_url($this->listUrl($app, 'members', ['closed' => true]), PHP_URL_QUERY)), 'Closed for comments, not for reactions.');
+    }
+
+    public function testReactionToAHiddenReplyIsRefused(): void
+    {
+        foreach ([CommentStatus::Spam, CommentStatus::Pending, CommentStatus::Deleted] as $status) {
+            $app = new TestApp();
+            $reply = $app->comment('Reply', parent: $app->comment('Root', status: $status));
+            $url = $this->listUrl($app, 'demo');
+            self::assertStringNotContainsString('Reply', (string) $app->api()->list('demo', $app->enter(Request::create($url)))->getContent());
+
+            $response = $app->api()->reaction($reply, $app->post('/x?' . parse_url($url, PHP_URL_QUERY), ['emoji' => '👍']));
+
+            self::assertSame(404, $response->getStatusCode(), $status->value);
+            self::assertSame(0, $this->storedReactions($app));
+        }
     }
 
     public function testIpAddressIsNotStored(): void
@@ -205,11 +308,28 @@ class ApiSecurityTest extends TestCase
      */
     private function listUrl(TestApp $app, string $reference, array $options = []): string
     {
+        return $this->attribute($app, $reference, 'list-url', $options);
+    }
+
+    /**
+     * A data attribute of the rendered widget.
+     *
+     * @param array<string, mixed> $options
+     */
+    private function attribute(TestApp $app, string $reference, string $name, array $options = []): string
+    {
         $app->enter(Request::create('/'));
         $html = $app->get(DiscussionExtension::class)->render($app->twig, $reference, $options);
-        self::assertSame(1, preg_match('/data-list-url="([^"]+)"/', $html, $match));
+        self::assertSame(1, preg_match('/data-' . $name . '="([^"]+)"/', $html, $match));
 
         return html_entity_decode($match[1]);
+    }
+
+    private function storedReactions(TestApp $app): int
+    {
+        $count = $app->em->getConnection()->fetchOne('SELECT COUNT(*) FROM bolt_discussion_reaction');
+
+        return is_numeric($count) ? (int) $count : -1;
     }
 
     private function storedComments(TestApp $app): int

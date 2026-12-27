@@ -14,8 +14,10 @@ use Bolt\Discussion\Service\SpamChecker;
 use Bolt\Discussion\Service\VisitorTokenProvider;
 use Bolt\Utils\ThumbnailHelper;
 use Doctrine\ORM\EntityManagerInterface;
+use PHPUnit\Framework\MockObject\MockObject;
 use PHPUnit\Framework\TestCase;
 use ReflectionProperty;
+use Symfony\Component\Security\Core\Role\RoleHierarchy;
 
 /**
  * Admin-facing moderation actions used by the backend controller and the
@@ -37,7 +39,19 @@ class DiscussionModerationTest extends TestCase
             self::createStub(VisitorTokenProvider::class),
             self::createStub(ThumbnailHelper::class),
             'test-ip-hash-key',
+            new RoleHierarchy([]),
         );
+    }
+
+    /**
+     * Runs transactions like the real one, which also flushes at their end.
+     */
+    private function entityManager(): EntityManagerInterface&MockObject
+    {
+        $em = $this->createMock(EntityManagerInterface::class);
+        $em->expects(self::once())->method('wrapInTransaction')->willReturnCallback(static fn (callable $work): mixed => $work($em));
+
+        return $em;
     }
 
     private function comment(int $id, ?DiscussionComment $parent = null): DiscussionComment
@@ -54,46 +68,33 @@ class DiscussionModerationTest extends TestCase
     public function testDeleteRemovesTheComment(): void
     {
         $comment = $this->comment(1);
-        $em = $this->createMock(EntityManagerInterface::class);
+        $em = $this->entityManager();
         $em->expects(self::once())->method('remove')->with($comment);
-        $em->expects(self::once())->method('flush');
 
         $this->manager($em)->deleteComment($comment);
     }
 
-    public function testDeletingRootRemovesItsRepliesFirst(): void
+    public function testDeletingRootRemovesItsReactionsAndRepliesFirst(): void
     {
         $root = $this->comment(1);
-        $replyA = $this->comment(2, $root);
-        $replyB = $this->comment(3, $root);
-
-        $comments = $this->createMock(DiscussionCommentRepository::class);
-        $comments->expects(self::once())->method('findReplies')->with($root)->willReturn([$replyA, $replyB]);
-
         $removed = [];
-        $em = $this->createMock(EntityManagerInterface::class);
-        $em->method('remove')->willReturnCallback(static function (object $entity) use (&$removed): void {
-            $removed[] = $entity;
-        });
-        $em->expects(self::once())->method('flush');
-
-        $this->manager($em, $comments)->deleteComment($root);
-
-        self::assertSame([$replyA, $replyB, $root], $removed);
-    }
-
-    public function testDeletingRootPurgesReactionsForTheWholeThread(): void
-    {
-        $root = $this->comment(1);
-        $reply = $this->comment(2, $root);
-
-        $comments = $this->createMock(DiscussionCommentRepository::class);
-        $comments->expects(self::atLeastOnce())->method('findReplies')->with($root)->willReturn([$reply]);
 
         $reactions = $this->createMock(DiscussionReactionRepository::class);
-        $reactions->expects(self::once())->method('deleteForComments')->with([1, 2]);
+        $reactions->expects(self::once())->method('deleteForThread')->with($root)->willReturnCallback(static function () use (&$removed): void {
+            $removed[] = 'reactions';
+        });
+        $comments = $this->createMock(DiscussionCommentRepository::class);
+        $comments->expects(self::once())->method('deleteReplies')->with($root)->willReturnCallback(static function () use (&$removed): void {
+            $removed[] = 'replies';
+        });
+        $em = $this->entityManager();
+        $em->expects(self::once())->method('remove')->with($root)->willReturnCallback(static function () use (&$removed): void {
+            $removed[] = 'root';
+        });
 
-        $this->manager(self::createStub(EntityManagerInterface::class), $comments, $reactions)->deleteComment($root);
+        $this->manager($em, $comments, $reactions)->deleteComment($root);
+
+        self::assertSame(['reactions', 'replies', 'root'], $removed);
     }
 
     public function testDeletingReplyLeavesItsParentAlone(): void
@@ -102,12 +103,12 @@ class DiscussionModerationTest extends TestCase
         $reply = $this->comment(2, $root);
 
         $comments = $this->createMock(DiscussionCommentRepository::class);
-        $comments->expects(self::never())->method('findReplies');
+        $comments->expects(self::never())->method('deleteReplies');
 
         $reactions = $this->createMock(DiscussionReactionRepository::class);
-        $reactions->expects(self::once())->method('deleteForComments')->with([2]);
+        $reactions->expects(self::once())->method('deleteForThread')->with($reply);
 
-        $em = $this->createMock(EntityManagerInterface::class);
+        $em = $this->entityManager();
         $em->expects(self::once())->method('remove')->with($reply);
 
         $this->manager($em, $comments, $reactions)->deleteComment($reply);

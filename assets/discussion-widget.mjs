@@ -22,7 +22,7 @@ export class DiscussionWidget {
         this.root = root;
         this.reference = root.dataset.reference;
         this.listUrl = root.dataset.listUrl;
-        this.reactionUrlTemplate = root.dataset.reactionUrlTemplate;
+        this.reactionUrlTemplate = withSignature(root.dataset.reactionUrlTemplate, this.listUrl);
         this.deleteUrlTemplate = root.dataset.deleteUrlTemplate;
         this.csrfToken = root.dataset.csrfToken;
         this.csrfTokenUrl = root.dataset.csrfTokenUrl || '';
@@ -34,6 +34,7 @@ export class DiscussionWidget {
         this.requireName = root.dataset.requireName === '1';
         this.maxLength = parseInt(root.dataset.maxLength || '2000', 10);
         this.canModerate = root.dataset.canModerate === '1';
+        this.loggedIn = root.dataset.loggedIn === '1';
         this.closed = root.dataset.closed === '1';
         this.i18n = safeJson(root.dataset.i18n, {});
         this.pageLocale = root.dataset.locale || 'en';
@@ -156,8 +157,9 @@ export class DiscussionWidget {
         nameInput.placeholder = this.t('name', 'Your name');
         nameInput.setAttribute('aria-label', nameInput.placeholder);
         nameInput.autocomplete = 'name';
-        nameInput.required = this.requireName && !this.canModerate;
-        if (!this.canModerate) {
+        nameInput.required = this.requireName;
+        // The comments of an account have its name.
+        if (!this.loggedIn && !this.canModerate) {
             fields.appendChild(nameInput);
         }
 
@@ -929,6 +931,12 @@ function el(tag, className, text) {
     if (className) node.className = className;
     if (text != null) node.textContent = text;
     return node;
+}
+
+/** The page may come from a cache, printed when only the list URL had a signature. */
+function withSignature(url, listUrl) {
+    const signature = new URLSearchParams(listUrl.split('?')[1]).get('sig');
+    return signature && url && !url.includes('?') ? `${url}?sig=${signature}` : url;
 }
 
 function renderMultiline(container, text) {

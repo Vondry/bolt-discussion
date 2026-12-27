@@ -6,6 +6,55 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [2.3.0] - 2026-12-27
+
+### Upgrade notes
+
+- **Run `bin/console cache:clear`** (needed after every update). It also removes the files with
+  hashed IP addresses that 2.2 left in `var/cache/<env>/bolt-discussion`.
+- **On MySQL, run `bin/console bolt-discussion:purge` again.** Until now it stopped there with an SQL
+  error, before it removed the other deleted comments and the IP hashes.
+- Reactions need the signature of the discussion, like comments since 2.2. Pages have it with the
+  shipped template and with a theme's copy of it, and in older pages from a cache the new script adds
+  it. Only where a browser still runs the old script on an old page (a tab that was open during the
+  update), reactions do nothing until the page is loaded again. A client of your own has to add the
+  `sig` of the list URL, or needs `require_signed_reference: false`.
+- Logged-in users who are not editors post under the display name of their account and lose the
+  "staff" badge, also on older comments (`authenticated` is `false` for them in the API). A theme
+  with its own copy of `mount.html.twig` may still show them the name field; what they type there is
+  ignored. To hide it, use `{% if not isLoggedIn %}` as in the shipped template, and add
+  `data-logged-in`.
+- `per_page` of the API can't be larger than `page_size` any more. Clients that asked for more get
+  smaller pages; `hasMore` and `nextBefore` lead to the rest as before.
+
+### Security
+
+- `bolt-discussion:purge` works on MySQL.
+- Texts, names and ids that are far too long are refused or cut before their spaces are trimmed. On
+  PHP 8.2 and 8.3 without PCRE's JIT, a request of 40 KB could keep PHP busy for 10 seconds.
+- The limits leave no files with hashed IP addresses behind.
+- The limits also work when the server knows no address of the visitor, for example with nginx on a
+  unix socket. All such visitors share one limit, and a warning is logged.
+- With an account that may not moderate, nobody can write under the name of somebody else with a
+  "staff" badge. Moderators see the user name of the account.
+- Reactions to comments that the visitor can't see are refused.
+- A page that shows a visitor's own reactions is `Cache-Control: private`, so a shared cache doesn't
+  show it to others.
+- README: `closed: true` can't refuse comments when `require_signed_reference` is `false`.
+
+### Changed
+
+- A page shares about 60 replies among its comments (3 to 20 each) instead of loading 20 for every
+  one. A busy page has a third of its former size.
+- Fewer database queries: their number no longer grows with the popular comments of a page, nor with
+  the replies of a comment that is deleted, approved or marked as spam.
+- Admin: a thread shows the latest 20 replies of each comment, with a link to a page with all.
+
+### Development
+
+- CI has a job with MySQL. There and on MariaDB, the tests of the purge command, of paged replies and
+  of moderation run too, not only the one of the emoji.
+
 ## [2.2.1] - 2026-12-26
 
 ### Changed

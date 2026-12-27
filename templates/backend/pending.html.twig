@@ -21,7 +21,7 @@
         <p class="mb-1">
             <a href="{{ path('bolt_discussion_admin_thread', { reference: comment.reference }) }}"><code>{{ comment.reference }}</code></a>
         </p>
-        {{ admin.comment_card(comment, {}, comment.reference, comment.isReply, false, 'pending') }}
+        {{ admin.comment_card(comment, {}, comment.reference, comment.isReply, false, 'pending', accounts) }}
     {% else %}
         <p>{{ 'No comments are waiting for approval.'|trans({}, d_domain) }}</p>
     {% endfor %}

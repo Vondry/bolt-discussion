@@ -46,15 +46,23 @@ use Symfony\Component\Config\FileLocator;
 use Symfony\Component\DependencyInjection\ContainerBuilder;
 use Symfony\Component\DependencyInjection\Definition;
 use Symfony\Component\DependencyInjection\Loader\PhpFileLoader;
+use Symfony\Component\EventDispatcher\EventDispatcher;
+use Symfony\Component\EventDispatcher\EventSubscriberInterface;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\RequestStack;
+use Symfony\Component\HttpFoundation\Response;
 use Symfony\Component\HttpFoundation\Session\Session;
 use Symfony\Component\HttpFoundation\Session\Storage\MockArraySessionStorage;
+use Symfony\Component\HttpKernel\Event\ResponseEvent;
+use Symfony\Component\HttpKernel\HttpKernelInterface;
+use Symfony\Component\HttpKernel\KernelEvents;
 use Symfony\Component\Routing\Generator\UrlGenerator;
 use Symfony\Component\Routing\Generator\UrlGeneratorInterface;
 use Symfony\Component\Routing\RequestContext;
 use Symfony\Component\Routing\RouteCollection;
 use Symfony\Component\Security\Core\Authorization\AuthorizationCheckerInterface;
+use Symfony\Component\Security\Core\Role\RoleHierarchy;
+use Symfony\Component\Security\Core\Role\RoleHierarchyInterface;
 use Symfony\Component\Security\Csrf\CsrfTokenManagerInterface;
 use Symfony\Component\Translation\Loader\YamlFileLoader;
 use Symfony\Component\Translation\Translator;
@@ -91,6 +99,7 @@ final readonly class TestApp
     public Environment $twig;
     public Translator $translator;
     private ContainerBuilder $container;
+    private EventDispatcher $events;
 
     /**
      * @param array<string, mixed> $config the extension's configuration
@@ -140,6 +149,11 @@ final readonly class TestApp
             UrlGeneratorInterface::class => $urls,
             Security::class => $security,
             AuthorizationCheckerInterface::class => $security,
+            RoleHierarchyInterface::class => new RoleHierarchy([
+                'ROLE_ADMIN' => ['ROLE_CHIEF_EDITOR'],
+                'ROLE_CHIEF_EDITOR' => ['ROLE_EDITOR'],
+                'ROLE_EDITOR' => ['ROLE_USER'],
+            ]),
             ThumbnailHelper::class => new ThumbnailHelper(),
             CacheItemPoolInterface::class => new ArrayAdapter(),
             ExtensionRegistry::class => new TestExtensionRegistry($config),
@@ -173,11 +187,37 @@ final readonly class TestApp
             }
         }
 
+        $subscribers = [];
+        foreach ($container->getDefinitions() as $id => $definition) {
+            if (is_subclass_of((string) $definition->getClass(), EventSubscriberInterface::class)) {
+                $definition->setPublic(true);
+                $subscribers[] = $id;
+            }
+        }
+
         $container->compile(true);
         foreach ($services as $id => $service) {
             $container->set($id, $service);
         }
         $this->container = $container;
+
+        $this->events = new EventDispatcher();
+        foreach ($subscribers as $id) {
+            $subscriber = $container->get($id);
+            if ($subscriber instanceof EventSubscriberInterface) {
+                $this->events->addSubscriber($subscriber);
+            }
+        }
+    }
+
+    /**
+     * An empty database other than SQLite for the tests that care, or null.
+     */
+    public static function databaseUrl(): ?string
+    {
+        $url = getenv('TEST_DATABASE_URL');
+
+        return is_string($url) && $url !== '' ? $url : null;
     }
 
     /**
@@ -223,7 +263,10 @@ final readonly class TestApp
         return $comment;
     }
 
-    public static function user(string $name, ?string $avatar = null): User
+    /**
+     * @param list<string> $roles
+     */
+    public static function user(string $name, ?string $avatar = null, array $roles = []): User
     {
         $user = new User();
         $user->setUsername($name);
@@ -231,6 +274,7 @@ final readonly class TestApp
         $user->setEmail($name . '@example.org');
         $user->setPassword('x');
         $user->setAvatar($avatar);
+        $user->setRoles($roles);
 
         return $user;
     }
@@ -247,6 +291,17 @@ final readonly class TestApp
         $this->requests->push($request);
 
         return $request;
+    }
+
+    /**
+     * The response after all the extension's subscribers have seen it.
+     */
+    public function respond(HttpKernelInterface $kernel, Request $request, Response $response): Response
+    {
+        $event = new ResponseEvent($kernel, $request, HttpKernelInterface::MAIN_REQUEST, $response);
+        $this->events->dispatch($event, KernelEvents::RESPONSE);
+
+        return $event->getResponse();
     }
 
     /**

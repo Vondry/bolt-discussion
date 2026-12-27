@@ -9,17 +9,16 @@ use Bolt\Discussion\Tests\Support\TestApp;
 use PHPUnit\Framework\TestCase;
 
 /**
- * Different emoji are different reactions, on every database. Runs on SQLite, and on the empty
+ * Different emoji are different reactions, on every database. Runs on SQLite, or on the empty
  * database of TEST_DATABASE_URL if that is set.
  */
 class EmojiTest extends TestCase
 {
     public function testEachEmojiIsAReactionOfItsOwn(): void
     {
-        $url = getenv('TEST_DATABASE_URL');
         $app = new TestApp([
             'require_signed_reference' => false,
-        ], databaseUrl: is_string($url) && $url !== '' ? $url : null);
+        ], databaseUrl: TestApp::databaseUrl());
         $comment = $app->comment('Hello');
         $react = static function (string $emoji, string $visitor) use ($app, $comment): mixed {
             $response = $app->api()->reaction($comment, $app->post('/x', ['emoji' => $emoji], cookies: ['bd_visitor' => str_repeat($visitor, 32)]));

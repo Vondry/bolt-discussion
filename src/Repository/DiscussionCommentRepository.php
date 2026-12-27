@@ -10,6 +10,8 @@ use Bolt\Discussion\PollCursor;
 use Bolt\Entity\User;
 use DateTimeImmutable;
 use Doctrine\Bundle\DoctrineBundle\Repository\ServiceEntityRepository;
+use Doctrine\DBAL\ArrayParameterType;
+use Doctrine\DBAL\ParameterType;
 use Doctrine\DBAL\Types\Types;
 use Doctrine\ORM\QueryBuilder;
 use Doctrine\Persistence\ManagerRegistry;
@@ -19,6 +21,11 @@ use Doctrine\Persistence\ManagerRegistry;
  */
 class DiscussionCommentRepository extends ServiceEntityRepository
 {
+    /**
+     * What a moderator sees: everything except what versions before 2.2 marked as deleted.
+     */
+    private const ADMIN_STATUSES = [CommentStatus::Published, CommentStatus::Pending, CommentStatus::Spam];
+
     public function __construct(ManagerRegistry $registry)
     {
         parent::__construct($registry, DiscussionComment::class);
@@ -98,28 +105,7 @@ class DiscussionCommentRepository extends ServiceEntityRepository
      */
     public function countReplies(array $rootIds, bool $includePending = false): array
     {
-        if ($rootIds === []) {
-            return [];
-        }
-
-        /** @var list<array{root: int|string, total: int|string}> $rows */
-        $rows = $this->createQueryBuilder('c')
-            ->select('IDENTITY(c.parent) AS root')
-            ->addSelect('COUNT(c.id) AS total')
-            ->andWhere('c.parent IN (:rootIds)')
-            ->andWhere('c.status IN (:statuses)')
-            ->setParameter('rootIds', $rootIds)
-            ->setParameter('statuses', $this->visibleStatuses($includePending))
-            ->groupBy('root')
-            ->getQuery()
-            ->getResult();
-
-        $counts = [];
-        foreach ($rows as $row) {
-            $counts[(int) $row['root']] = (int) $row['total'];
-        }
-
-        return $counts;
+        return $this->countRepliesWithStatus($rootIds, $this->visibleStatuses($includePending));
     }
 
     /**
@@ -142,6 +128,17 @@ class DiscussionCommentRepository extends ServiceEntityRepository
                 ->setParameter('statuses', $this->visibleStatuses($includePending))
                 ->orderBy('c.id', 'ASC')
         );
+    }
+
+    /**
+     * The $limit oldest visible replies of each of the given root comments, oldest first.
+     *
+     * @param int[] $rootIds
+     * @return DiscussionComment[]
+     */
+    public function findFirstReplies(array $rootIds, int $limit, bool $includePending = false): array
+    {
+        return $this->findLimitedReplies($rootIds, $limit, $this->visibleStatuses($includePending), 'ASC');
     }
 
     /**
@@ -188,47 +185,71 @@ class DiscussionCommentRepository extends ServiceEntityRepository
     }
 
     /**
-     * The avatars of the given Bolt users. Loading the users themselves would take two queries
-     * each, because Doctrine also loads their login tokens.
+     * What the pages show of the given Bolt users. Loading the users themselves would take two
+     * queries each, because Doctrine also loads their login tokens.
      *
      * @param int[] $userIds
-     * @return array<int, string> by user id; users without an avatar are left out
+     * @return array<int, array{username: string, avatar: string, roles: list<string>}> by user id
      */
-    public function findAvatars(array $userIds): array
+    public function findAuthors(array $userIds): array
     {
         if ($userIds === []) {
             return [];
         }
 
-        /** @var list<array{id: int|string, avatar: string|null}> $rows */
+        /** @var list<array{id: int|string, username: string, avatar: string|null, roles: array<string>|null}> $rows */
         $rows = $this->getEntityManager()
             ->createQueryBuilder()
-            ->select('u.id', 'u.avatar')
+            ->select('u.id', 'u.username', 'u.avatar', 'u.roles')
             ->from(User::class, 'u')
             ->where('u.id IN (:ids)')
             ->setParameter('ids', $userIds)
             ->getQuery()
             ->getArrayResult();
 
-        $avatars = [];
+        $authors = [];
         foreach ($rows as $row) {
-            if ($row['avatar'] !== null && $row['avatar'] !== '') {
-                $avatars[(int) $row['id']] = $row['avatar'];
-            }
+            $authors[(int) $row['id']] = [
+                'username' => $row['username'],
+                'avatar' => $row['avatar'] ?? '',
+                'roles' => array_values($row['roles'] ?? []),
+            ];
         }
 
-        return $avatars;
+        return $authors;
     }
 
     /**
-     * Direct replies of the given comment, regardless of status. Used when a
-     * root comment is deleted so its whole thread can be removed with it.
+     * Direct replies of the given comment, regardless of status.
      *
      * @return DiscussionComment[]
      */
     public function findReplies(DiscussionComment $parent): array
     {
         return $this->findBy(['parent' => $parent]);
+    }
+
+    /**
+     * Removes all replies of a comment, whatever their status. Their reactions have to go first.
+     */
+    public function deleteReplies(DiscussionComment $parent): void
+    {
+        $this->getEntityManager()
+            ->createQuery('DELETE FROM ' . DiscussionComment::class . ' c WHERE c.parent = :parent')
+            ->setParameter('parent', $parent)
+            ->execute();
+    }
+
+    /**
+     * Marks all replies of a comment as changed, so polls report them.
+     */
+    public function touchReplies(DiscussionComment $parent): void
+    {
+        $this->getEntityManager()
+            ->createQuery('UPDATE ' . DiscussionComment::class . ' c SET c.updatedAt = :now WHERE c.parent = :parent')
+            ->setParameter('now', new DateTimeImmutable(), Types::DATETIME_IMMUTABLE)
+            ->setParameter('parent', $parent)
+            ->execute();
     }
 
     public function countPublished(string $reference): int
@@ -310,26 +331,45 @@ class DiscussionCommentRepository extends ServiceEntityRepository
     }
 
     /**
-     * The replies (any non-deleted status) of the given root comments, newest first.
+     * The latest replies (any non-deleted status) of the given root comments, newest first; up
+     * to $limit of each comment.
      *
      * @param int[] $rootIds
      * @return DiscussionComment[]
      */
-    public function findRepliesForAdmin(array $rootIds): array
+    public function findRepliesForAdmin(array $rootIds, int $limit = PHP_INT_MAX): array
     {
-        if ($rootIds === []) {
-            return [];
-        }
+        return $this->findLimitedReplies($rootIds, $limit, self::ADMIN_STATUSES, 'DESC');
+    }
 
+    /**
+     * A page of the replies (any non-deleted status) of one root comment, newest first.
+     *
+     * @return DiscussionComment[]
+     */
+    public function findRepliesPageForAdmin(int $rootId, int $offset, int $limit): array
+    {
         return $this->comments(
             $this->createQueryBuilder('c')
-                ->andWhere('c.parent IN (:rootIds)')
+                ->andWhere('c.parent = :rootId')
                 ->andWhere('c.status != :deleted')
-                ->setParameter('rootIds', $rootIds)
+                ->setParameter('rootId', $rootId)
                 ->setParameter('deleted', CommentStatus::Deleted)
-                ->orderBy('c.createdAt', 'DESC')
-                ->addOrderBy('c.id', 'DESC')
+                ->orderBy('c.id', 'DESC')
+                ->setFirstResult($offset)
+                ->setMaxResults($limit)
         );
+    }
+
+    /**
+     * How many replies of any non-deleted status each of the given root comments has.
+     *
+     * @param int[] $rootIds
+     * @return array<int, int> by root id; roots without replies are left out
+     */
+    public function countRepliesForAdmin(array $rootIds): array
+    {
+        return $this->countRepliesWithStatus($rootIds, self::ADMIN_STATUSES);
     }
 
     /**
@@ -377,14 +417,23 @@ class DiscussionCommentRepository extends ServiceEntityRepository
      */
     public function purgeDeleted(): int
     {
-        $purge = fn (string $condition): mixed => $this->getEntityManager()
+        $purge = fn (string $condition, array $parameters = []): mixed => $this->getEntityManager()
             ->createQuery('DELETE FROM ' . DiscussionComment::class . ' c WHERE c.status = :deleted AND ' . $condition)
-            ->setParameter('deleted', CommentStatus::Deleted)
-            ->execute();
+            ->execute(['deleted' => CommentStatus::Deleted, ...$parameters]);
 
         // Replies first, they point at their root.
         $replies = $purge('c.parent IS NOT NULL');
-        $roots = $purge('c.parent IS NULL AND c.id NOT IN (SELECT IDENTITY(r.parent) FROM ' . DiscussionComment::class . ' r WHERE r.parent IS NOT NULL)');
+        // Read before, because MySQL can't delete from a table that a subquery reads.
+        $answered = $this->createQueryBuilder('r')
+            ->select('DISTINCT IDENTITY(r.parent)')
+            ->join('r.parent', 'p')
+            ->andWhere('p.status = :deleted')
+            ->setParameter('deleted', CommentStatus::Deleted)
+            ->getQuery()
+            ->getSingleColumnResult();
+        $roots = $answered === []
+            ? $purge('c.parent IS NULL')
+            : $purge('c.parent IS NULL AND c.id NOT IN (:answered)', ['answered' => $answered]);
 
         return (is_int($replies) ? $replies : 0) + (is_int($roots) ? $roots : 0);
     }
@@ -402,6 +451,76 @@ class DiscussionCommentRepository extends ServiceEntityRepository
             ->execute();
 
         return is_int($cleared) ? $cleared : 0;
+    }
+
+    /**
+     * @param int[] $rootIds
+     * @param CommentStatus[] $statuses
+     * @return array<int, int> by root id; roots without replies are left out
+     */
+    private function countRepliesWithStatus(array $rootIds, array $statuses): array
+    {
+        if ($rootIds === []) {
+            return [];
+        }
+
+        /** @var list<array{root: int|string, total: int|string}> $rows */
+        $rows = $this->createQueryBuilder('c')
+            ->select('IDENTITY(c.parent) AS root')
+            ->addSelect('COUNT(c.id) AS total')
+            ->andWhere('c.parent IN (:rootIds)')
+            ->andWhere('c.status IN (:statuses)')
+            ->setParameter('rootIds', $rootIds)
+            ->setParameter('statuses', $statuses)
+            ->groupBy('root')
+            ->getQuery()
+            ->getResult();
+
+        $counts = [];
+        foreach ($rows as $row) {
+            $counts[(int) $row['root']] = (int) $row['total'];
+        }
+
+        return $counts;
+    }
+
+    /**
+     * Up to $limit replies of each root comment, with two queries for any number of them. DQL has
+     * no limit per group, and window functions need MySQL 8, so SQL puts the ids together.
+     *
+     * @param int[] $rootIds
+     * @param CommentStatus[] $statuses
+     * @param 'ASC'|'DESC' $direction
+     * @return DiscussionComment[]
+     */
+    private function findLimitedReplies(array $rootIds, int $limit, array $statuses, string $direction): array
+    {
+        if ($rootIds === []) {
+            return [];
+        }
+
+        $connection = $this->getEntityManager()->getConnection();
+        $replies = $connection->getDatabasePlatform()->modifyLimitQuery(
+            sprintf('SELECT id FROM %s WHERE parent_id = ? AND status IN (?) ORDER BY id %s', $this->getClassMetadata()->getTableName(), $direction),
+            $limit
+        );
+        $statuses = array_map(static fn (CommentStatus $status): string => $status->value, $statuses);
+        $parts = [];
+        $parameters = [];
+        $types = [];
+        foreach (array_values($rootIds) as $index => $rootId) {
+            $parts[] = sprintf('SELECT id FROM (%s) r%d', $replies, $index);
+            array_push($parameters, $rootId, $statuses);
+            array_push($types, ParameterType::INTEGER, ArrayParameterType::STRING);
+        }
+        $ids = $connection->executeQuery(implode(' UNION ALL ', $parts), $parameters, $types)->fetchFirstColumn();
+
+        return $this->comments(
+            $this->createQueryBuilder('c')
+                ->andWhere('c.id IN (:ids)')
+                ->setParameter('ids', $ids)
+                ->orderBy('c.id', $direction)
+        );
     }
 
     /**

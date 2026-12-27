@@ -11,7 +11,7 @@ A pluggable, themeable discussion / comments module for **Bolt CMS 6**.
   `reference`, so you can place many independent discussions anywhere
 - Fully themeable per project via `--bd-*` CSS custom properties
 - Honeypot + optional spam regex + IP rate-limiting; `auto` or `queue` moderation
-- Reading a page sets no cookie and starts no session, so pages can be cached
+- Reading a page sets no cookie and starts no session, so [pages can be cached](#caching-pages)
 
 ## Requirements
 
@@ -70,6 +70,15 @@ production they log an error and print nothing (or `0`).
 The public API answers only for discussions that a template prints: the page holds a signed URL.
 A signature does not expire, so somebody who has opened a discussion can still write to it with
 their own requests after it was closed or taken off the page. To stop that, change the reference.
+With `require_signed_reference: false`, `closed` only removes the forms: a request without a
+signature does not say that the discussion is closed, so the API accepts its comment.
+
+### Caching pages
+
+What an anonymous visitor gets can be kept by a shared cache (reverse proxy, CDN). When a page shows
+something personal, the extension sets it to `Cache-Control: private`: for people who are logged in,
+and for visitors who see their own reactions. Use a cache that respects that header, and don't put
+`discussion()` in a Twig `{% cache %}` block, which would show the page of one visitor to all.
 
 ### Per-instance copy
 
@@ -110,7 +119,7 @@ Edit `config/extensions/bolt-discussion.yaml` (created on first run):
 |----------------------|-------------------------------|--------------------------------------------------------|
 | `moderation`         | `auto`                        | `auto` publishes immediately; `queue` holds anonymous comments as *pending* (logged-in users always auto-publish). Any other value counts as `queue` and is logged |
 | `poll_interval`      | `10000`                       | Polling interval in ms, at least `2000`; `0` disables polling. Polls pause in hidden tabs and get rarer while the server fails |
-| `page_size`          | `10`                          | Root comments per page (newest first); "Load more" reveals older ones. Clamped to 1..100. Of the replies, the first 20 per comment are loaded; "Show more replies" reveals the rest |
+| `page_size`          | `10`                          | Root comments per page (newest first); "Load more" reveals older ones. Clamped to 1..100. Clients of the API can ask for less with `per_page`, not for more. Of the replies, up to 20 per comment are loaded, and fewer (at least 3) when many comments of the page have replies; "Show more replies" reveals the rest |
 | `reactions_enabled`  | `true`                        | Toggle reactions                                       |
 | `reactions`          | `['👍','❤️','😂','🎉','😮']`  | Allowed reaction emoji                                 |
 | `replies_enabled`    | `true`                        | Toggle one-level replies                               |
@@ -123,14 +132,17 @@ Edit `config/extensions/bolt-discussion.yaml` (created on first run):
 | `require_signed_reference` | `true`                  | The API answers only for discussions that a template prints. `false` accepts any valid reference, for your own clients of the API |
 
 A request above a limit gets status 429 with `Retry-After`. The limits are counted in Symfony's
-`cache.app` pool; with several servers, use a pool that they share.
+`cache.app` pool; with several servers, use a pool that they share. A pool that stores files keeps
+expired entries until `bin/console cache:pool:prune` runs, so run it regularly.
 
 > **Behind a proxy or CDN?** The per-IP limits (`rate_limit_seconds`,
 > `reaction_rate_limit`) and reaction de-duplication only work if Symfony sees
 > the real client IP. Configure
 > [`framework.trusted_proxies`](https://symfony.com/doc/current/deployment/proxies.html)
 > for your environment — otherwise every visitor appears to share the proxy's IP
-> (over-throttling) or a spoofed `X-Forwarded-For` could bypass the limits.
+> (over-throttling) or a spoofed `X-Forwarded-For` could bypass the limits. If the
+> server knows no address at all (nginx on a unix socket), all visitors share one
+> limit too, and a warning is logged.
 
 ## Theming
 
@@ -201,14 +213,22 @@ login:
 - **Session** — the first comment or reaction starts a PHP session for the CSRF token.
 
 The database holds the name and the text of a comment, and the random id of a reaction. IP
-addresses are not stored: the limits keep a hash in the cache for the length of their window.
+addresses are not stored: the limits keep a hash in the cache for the length of their window (with a
+cache of files, until `cache:pool:prune`).
 Deleting a comment removes it, its replies and its reactions from the database.
+
+### Logged-in users
+
+Comments of logged-in users have the display name of their account, whatever name the request sends,
+and are published at once. The "staff" badge is for those who may moderate (`ROLE_EDITOR`).
 
 ## Admin
 
 A **Discussion** entry appears in the Bolt admin sidebar (`/bolt/extension/discussion`),
 listing discussions grouped by reference with per-thread approve / delete / mark-spam.
-Comments that wait for approval are also listed together, the oldest first.
+A thread shows the latest 20 replies of each comment, with a link to all of them. Comments that wait
+for approval are also listed together, the oldest first. Comments of logged-in users show the user
+name of the account.
 
 Versions before 2.2 kept deleted comments and hashed IP addresses in the database. Remove them
 once with:
@@ -249,10 +269,10 @@ The widget tests take over real markup from `tests/js/fixtures/`. After a change
 `mount.html.twig`, write it again with
 `UPDATE_FIXTURES=1 vendor/bin/phpunit tests/Integration/ServerMarkupTest.php`.
 
-The tests use SQLite. CI runs `tests/Integration/EmojiTest.php` on MariaDB as well, where the
-default collation treats all emoji as equal. To do that locally, set `TEST_DATABASE_URL`, e.g.
-`pdo-mysql://root:root@127.0.0.1/test?serverVersion=10.11.0-MariaDB`. The test creates the
-extension's tables anew there, so use an empty database.
+The tests use SQLite. CI runs those in `tests/Integration/` that depend on the database on MariaDB,
+where the default collation treats all emoji as equal, and on MySQL as well. To do that locally, set
+`TEST_DATABASE_URL`, e.g. `pdo-mysql://root:root@127.0.0.1/test?serverVersion=10.11.0-MariaDB`. The
+tests create the extension's tables anew there, so use an empty database.
 
 To try it in a Bolt project from a local checkout:
 

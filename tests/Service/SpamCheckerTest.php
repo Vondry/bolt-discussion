@@ -9,6 +9,7 @@ use Bolt\Discussion\Service\SpamChecker;
 use Bolt\Discussion\Tests\Support\RecordingLogger;
 use PHPUnit\Framework\TestCase;
 use Symfony\Component\Cache\Adapter\ArrayAdapter;
+use Symfony\Component\Filesystem\Filesystem;
 
 class SpamCheckerTest extends TestCase
 {
@@ -69,12 +70,13 @@ class SpamCheckerTest extends TestCase
         self::assertNull($checker->commentRetryAfter('def'), 'Another visitor has a limit of their own.');
     }
 
-    public function testCommentLimitSkippedForUnknownVisitor(): void
+    public function testUnknownVisitorsShareOneCommentLimit(): void
     {
         $checker = $this->checker(rateLimitSeconds: 30);
 
         self::assertNull($checker->commentRetryAfter(null));
-        self::assertNull($checker->commentRetryAfter(null));
+        self::assertNotNull($checker->commentRetryAfter(null));
+        self::assertNull($checker->commentRetryAfter('abc'), 'A visitor with an address has a limit of their own.');
     }
 
     public function testReactionLimitDisabledWhenZero(): void
@@ -85,12 +87,44 @@ class SpamCheckerTest extends TestCase
         self::assertNull($checker->reactionRetryAfter('abc'));
     }
 
-    public function testReactionLimitSkippedForUnknownVisitor(): void
+    public function testUnknownVisitorsShareOneReactionLimit(): void
     {
         $checker = $this->checker(reactionRateLimit: 1);
 
         self::assertNull($checker->reactionRetryAfter(null));
-        self::assertNull($checker->reactionRetryAfter(null));
+        self::assertNotNull($checker->reactionRetryAfter(null));
+    }
+
+    public function testDisabledLimitDoesNotCareAboutTheAddress(): void
+    {
+        $checker = $this->checker(rateLimitSeconds: 0);
+
+        self::assertNull($checker->commentRetryAfter(null));
+        self::assertNull($checker->commentRetryAfter(null));
+        self::assertSame([], $this->logger->records);
+    }
+
+    public function testLockFilesDoNotGrowWithTheVisitorsAndDoNotNameThem(): void
+    {
+        $directory = sys_get_temp_dir() . '/bolt-discussion-' . bin2hex(random_bytes(6));
+        $checker = $this->checker(cacheDir: $directory);
+        $visitors = [];
+        for ($i = 0; $i < 600; ++$i) {
+            $visitors[] = hash_hmac('sha256', (string) $i, 'secret');
+            $checker->commentRetryAfter($visitors[$i]);
+            $checker->reactionRetryAfter($visitors[$i]);
+        }
+
+        $files = glob($directory . '/bolt-discussion/*');
+        (new Filesystem())->remove($directory);
+
+        self::assertIsArray($files);
+        self::assertNotSame([], $files);
+        self::assertLessThanOrEqual(256, count($files));
+        $names = implode("\n", $files);
+        foreach ($visitors as $visitor) {
+            self::assertStringNotContainsString(mb_substr($visitor, 0, 8), $names);
+        }
     }
 
     public function testReactionsAreRefusedAboveTheLimit(): void
@@ -104,7 +138,7 @@ class SpamCheckerTest extends TestCase
         self::assertNull($checker->commentRetryAfter('abc'), 'Comments are counted separately.');
     }
 
-    private function checker(string $spamRegex = '', int $rateLimitSeconds = 10, int $reactionRateLimit = 20): SpamChecker
+    private function checker(string $spamRegex = '', int $rateLimitSeconds = 10, int $reactionRateLimit = 20, ?string $cacheDir = null): SpamChecker
     {
         $config = self::createStub(DiscussionConfig::class);
         $config->method('spamRegex')->willReturn($spamRegex);
@@ -112,6 +146,6 @@ class SpamCheckerTest extends TestCase
         $config->method('reactionRateLimit')->willReturn($reactionRateLimit);
         $config->method('reactionRateLimitSeconds')->willReturn(60);
 
-        return new SpamChecker($config, new ArrayAdapter(), $this->logger, sys_get_temp_dir() . '/bolt-discussion-tests');
+        return new SpamChecker($config, new ArrayAdapter(), $this->logger, $cacheDir ?? sys_get_temp_dir() . '/bolt-discussion-tests');
     }
 }
