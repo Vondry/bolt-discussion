@@ -6,6 +6,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [2.3.0] - 2026-12-27
+
 ### Upgrade notes
 
 - **Run `bin/console cache:clear`** (needed after every update). It also removes the files with
