@@ -13,8 +13,9 @@ moderation: auto
 poll_interval: 10000
 
 # Number of root comments fetched per page (newest first); "Load more" reveals
-# older ones. Clamped to 1..100. Of the replies, the first 20 per comment are
-# loaded with it; "Show more replies" reveals the rest.
+# older ones. Clamped to 1..100. Of the replies, up to 20 per comment are loaded
+# with it, and fewer (at least 3) when many comments of the page have replies;
+# "Show more replies" reveals the rest.
 page_size: 10
 
 # Reactions
@@ -40,5 +41,6 @@ reaction_rate_limit: 20          # max clicks (add or remove) per IP per window;
 reaction_rate_limit_seconds: 60  # length of that window, in seconds
 
 # The public API answers only for discussions that a template prints; the page holds a
-# signed URL. false accepts any valid reference, for your own clients of the API.
+# signed URL. false accepts any valid reference, for your own clients of the API;
+# `closed: true` then only removes the forms.
 require_signed_reference: true

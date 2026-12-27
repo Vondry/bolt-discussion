@@ -41,7 +41,7 @@ class PrivacyTest extends TestCase
 
     public function testPurgeCommandRemovesWhatOlderVersionsLeftBehind(): void
     {
-        $app = new TestApp();
+        $app = new TestApp(databaseUrl: TestApp::databaseUrl());
         $deleted = $app->comment('Old secret', status: CommentStatus::Deleted);
         $app->comment('Reply to it', parent: $deleted, status: CommentStatus::Deleted);
         $kept = $app->comment('Stays');
@@ -56,6 +56,22 @@ class PrivacyTest extends TestCase
         self::assertSame([['body' => 'Stays', 'ip_hash' => null]], $connection->fetchAllAssociative('SELECT body, ip_hash FROM bolt_discussion_comment'));
         self::assertSame([null], $connection->fetchFirstColumn('SELECT ip_hash FROM bolt_discussion_reaction'));
         self::assertStringContainsString('2', $tester->getDisplay());
+    }
+
+    public function testPurgeCommandKeepsADeletedCommentThatStillHasReplies(): void
+    {
+        $app = new TestApp(databaseUrl: TestApp::databaseUrl());
+        $answered = $app->comment('Deleted, but answered', status: CommentStatus::Deleted);
+        $app->comment('Deleted reply', parent: $answered, status: CommentStatus::Deleted);
+        $app->comment('Visible reply', parent: $answered);
+        $app->comment('Deleted', status: CommentStatus::Deleted);
+
+        self::assertSame(0, (new CommandTester($app->get(PurgeCommand::class)))->execute([]));
+
+        self::assertEqualsCanonicalizing(
+            ['Deleted, but answered', 'Visible reply'],
+            $app->em->getConnection()->fetchFirstColumn('SELECT body FROM bolt_discussion_comment')
+        );
     }
 
     public function testReadingADiscussionSetsNoCookie(): void

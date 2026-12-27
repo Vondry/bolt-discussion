@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Bolt\Discussion\Tests\Integration;
 
 use Bolt\Discussion\Controller\Backend\DiscussionAdminController;
+use Bolt\Discussion\Entity\DiscussionComment;
 use Bolt\Discussion\Entity\DiscussionReaction;
 use Bolt\Discussion\Enum\CommentStatus;
 use Bolt\Discussion\Tests\Support\RecordingCsrfTokenManager;
@@ -12,6 +13,7 @@ use Bolt\Discussion\Tests\Support\TestApp;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use Symfony\Component\HttpFoundation\Request;
+use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
 
 /**
  * The moderation screens, rendered with the shipped templates.
@@ -123,6 +125,68 @@ class ModerationScreensTest extends TestCase
         self::assertStringContainsString('Root 5.', $second);
         self::assertStringContainsString('Reply to 5.', $second);
         self::assertStringNotContainsString('Root 30.', $second);
+    }
+
+    public function testThreadShowsOnlyTheLatestRepliesOfAComment(): void
+    {
+        $app = new TestApp();
+        $quiet = $app->comment('Quiet root');
+        $app->comment('Only reply', parent: $quiet);
+        $popular = $app->comment('Popular root');
+        for ($i = 1; $i <= 45; ++$i) {
+            $app->comment('Reply ' . $i . '.', parent: $popular, status: $i % 2 === 0 ? CommentStatus::Spam : CommentStatus::Published);
+        }
+        $app->em->getConnection()->executeStatement("UPDATE bolt_discussion_comment SET created_at = datetime('2026-01-01', '+' || id || ' minutes')");
+        $app->em->clear();
+
+        $html = $this->thread($app);
+
+        self::assertSame(20, preg_match_all('/Reply \d+\./', $html));
+        self::assertStringContainsString('Reply 45.', $html);
+        self::assertStringNotContainsString('Reply 25.', $html);
+        self::assertLessThan(mb_strpos($html, 'Reply 45.'), mb_strpos($html, 'Reply 26.'), 'In the order of the discussion.');
+        self::assertStringContainsString('45 replies', $html);
+        self::assertStringContainsString('Only reply', $html);
+        self::assertStringContainsString(sprintf('/extension/discussion/comment/%d/replies"', $popular->getId()), $html);
+        self::assertStringNotContainsString(sprintf('/extension/discussion/comment/%d/replies"', $quiet->getId()), $html);
+    }
+
+    public function testAllRepliesOfACommentArePaged(): void
+    {
+        $app = new TestApp();
+        $root = $app->comment('Popular root');
+        $replies = [];
+        for ($i = 1; $i <= 60; ++$i) {
+            $replies[$i] = $app->comment('Reply ' . $i . '.', parent: $root);
+        }
+        $controller = $app->get(DiscussionAdminController::class);
+        $page = static fn (string $query): string => (string) $controller->replies($root, $app->enter(Request::create('/x' . $query)))->getContent();
+
+        $first = $page('');
+        self::assertStringContainsString('Popular root', $first);
+        self::assertStringContainsString('60 replies', $first);
+        self::assertSame(50, preg_match_all('/Reply \d+\./', $first));
+        self::assertStringContainsString('Reply 60.', $first);
+        self::assertStringNotContainsString('Reply 10.', $first);
+        self::assertStringContainsString('[page 1 of 2]', $first);
+        self::assertStringContainsString('Reply 10.', $page('?page=2'));
+
+        // Moderating a reply there leads back there; the root is gone after its deletion.
+        $act = static fn (DiscussionComment $comment, string $action): string => $controller->action($comment, $action, $app->enter(Request::create('/x', 'POST', [
+            '_token' => RecordingCsrfTokenManager::TOKEN,
+            'return' => 'replies',
+        ])))->getTargetUrl();
+        self::assertSame(sprintf('/extension/discussion/comment/%d/replies', $root->getId()), $act($replies[3], 'spam'));
+        self::assertSame('/extension/discussion/view/demo', $act($root, 'delete'));
+    }
+
+    public function testRepliesOfADeletedCommentHaveNoPage(): void
+    {
+        $app = new TestApp();
+        $deleted = $app->comment('Deleted by an older version', status: CommentStatus::Deleted);
+
+        $this->expectException(NotFoundHttpException::class);
+        $app->get(DiscussionAdminController::class)->replies($deleted, $app->enter(Request::create('/x')));
     }
 
     public function testPendingCommentsOfAllDiscussionsAreInOnePlace(): void

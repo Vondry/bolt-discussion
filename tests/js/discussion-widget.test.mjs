@@ -220,6 +220,36 @@ test('the signature in the list URL is sent with every request to the list', asy
     assert.equal(w.requests[0].url.searchParams.get('before'), '5');
 });
 
+test('reactions carry the signature of the discussion', async (t) => {
+    const react = async (template) => {
+        const w = start(t, {
+            page: { comments: [comment(7, { reactions: [{ emoji: '👍', count: 1, mine: false }] })] },
+            data: { 'list-url': '/discussion/api/demo?sig=abc', 'reaction-url-template': template },
+            server: () => ({ commentId: 7, emoji: '👍', count: 2, mine: true }),
+        });
+        w.article(7).querySelector('.bolt-discussion__reaction').click();
+        await settle();
+        const { url } = w.requests.at(-1);
+        return url.pathname + url.search;
+    };
+
+    // A page from a cache, printed before the reaction URL had one.
+    assert.equal(await react('/discussion/api/comment/__ID__/reaction'), '/discussion/api/comment/7/reaction?sig=abc');
+    assert.equal(await react('/discussion/api/comment/__ID__/reaction?sig=def'), '/discussion/api/comment/7/reaction?sig=def');
+});
+
+test('a logged-in visitor is not asked for a name', async (t) => {
+    const reply = (data) => {
+        const w = start(t, { page: { comments: [comment(1)] }, data });
+        w.article(1).querySelector('.bolt-discussion__action').click();
+        return w.article(1).querySelector('form');
+    };
+
+    assert.notEqual(reply({}).querySelector('.bolt-discussion__input'), null);
+    assert.equal(reply({ 'logged-in': '1' }).querySelector('.bolt-discussion__input'), null);
+    assert.equal(reply({ 'can-moderate': '1' }).querySelector('.bolt-discussion__input'), null);
+});
+
 test('no visitor id is created in the browser, and an old one is removed', async (t) => {
     const w = start(t, { server: () => ({ status: 201, body: { status: 'published', comment: comment(1) } }) });
     assert.equal(w.window.localStorage.getItem('bolt-discussion:vid'), null);

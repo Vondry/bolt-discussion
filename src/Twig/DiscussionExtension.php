@@ -6,6 +6,7 @@ namespace Bolt\Discussion\Twig;
 
 use Bolt\Discussion\DiscussionReference;
 use Bolt\Discussion\EventSubscriber\AssetInjectionSubscriber;
+use Bolt\Discussion\EventSubscriber\PersonalPageSubscriber;
 use Bolt\Discussion\Repository\DiscussionCommentRepository;
 use Bolt\Discussion\Service\CountLabel;
 use Bolt\Discussion\Service\DiscussionConfig;
@@ -89,6 +90,8 @@ class DiscussionExtension extends AbstractExtension
 
         $closed = (bool) ($options['closed'] ?? false);
         $canModerate = $this->visitor->isModerator();
+        $isLoggedIn = $this->visitor->getUser() !== null;
+        $signature = $this->signer->sign($reference, $closed);
         $initialPage = $this->manager->getPage($reference, null, null, $canModerate);
         $initialPage['canModerate'] = $canModerate;
 
@@ -103,24 +106,28 @@ class DiscussionExtension extends AbstractExtension
             'requireName' => $this->config->requireName(),
             'maxLength' => $this->config->maxLength(),
             'canModerate' => $canModerate,
+            'isLoggedIn' => $isLoggedIn,
             // A token starts a session, and then no cache may share the page. For an anonymous
             // visitor the script fetches one before the first change instead.
-            'csrfToken' => $this->visitor->getUser() === null
-                ? ''
-                : $this->csrfTokenManager->getToken(self::CSRF_ID)->getValue(),
+            'csrfToken' => $isLoggedIn
+                ? $this->csrfTokenManager->getToken(self::CSRF_ID)->getValue()
+                : '',
             'csrfTokenUrl' => $this->urlGenerator->generate('bolt_discussion_api_csrf_token'),
             // Signed, so the API only serves discussions that a template prints. Part of the
             // URL, so a theme's own template passes it on without a change.
             'listUrl' => $this->urlGenerator->generate('bolt_discussion_api_list', [
                 'reference' => $reference,
-                ReferenceSigner::PARAMETER => $this->signer->sign($reference, $closed),
+                ReferenceSigner::PARAMETER => $signature,
             ]),
             // Routes require a numeric id, so generate with 0 and swap in the
             // client-side placeholder. The "/comment/0" segment is unambiguous.
             'reactionUrlTemplate' => str_replace(
                 '/comment/0/',
                 '/comment/' . self::ID_PLACEHOLDER . '/',
-                $this->urlGenerator->generate('bolt_discussion_api_reaction', ['id' => 0])
+                $this->urlGenerator->generate('bolt_discussion_api_reaction', [
+                    'id' => 0,
+                    ReferenceSigner::PARAMETER => $signature,
+                ])
             ),
             'deleteUrlTemplate' => str_replace(
                 '/comment/0',
@@ -137,10 +144,31 @@ class DiscussionExtension extends AbstractExtension
             'initialThreads' => $this->initialThreads($initialPage['comments']),
         ];
 
+        $attributes = $this->requestStack->getMainRequest()?->attributes;
         // Tells AssetInjectionSubscriber to add the CSS and JavaScript.
-        $this->requestStack->getMainRequest()?->attributes->set(AssetInjectionSubscriber::RENDERED, true);
+        $attributes?->set(AssetInjectionSubscriber::RENDERED, true);
+        if ($isLoggedIn || $canModerate || $this->hasOwnReactions($initialPage['comments'])) {
+            $attributes?->set(PersonalPageSubscriber::PERSONAL, true);
+        }
 
         return $twig->render($this->template($twig), $context);
+    }
+
+    /**
+     * Whether the page shows what this visitor has picked.
+     *
+     * @param array<int, array<string, mixed>> $comments
+     */
+    private function hasOwnReactions(array $comments): bool
+    {
+        foreach ($comments as $comment) {
+            $reactions = $comment['reactions'] ?? [];
+            if (is_array($reactions) && in_array(true, array_column($reactions, 'mine'), true)) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**

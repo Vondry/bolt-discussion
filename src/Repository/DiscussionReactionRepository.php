@@ -41,6 +41,17 @@ class DiscussionReactionRepository extends ServiceEntityRepository
     }
 
     /**
+     * Removes the reactions to a comment and to all its replies.
+     */
+    public function deleteForThread(DiscussionComment $comment): void
+    {
+        $this->getEntityManager()
+            ->createQuery('DELETE FROM ' . DiscussionReaction::class . ' r WHERE r.comment = :comment OR r.comment IN (SELECT c.id FROM ' . DiscussionComment::class . ' c WHERE c.parent = :comment)')
+            ->setParameter('comment', $comment)
+            ->execute();
+    }
+
+    /**
      * Removes the reactions to deleted comments, which versions before 2.2 kept.
      */
     public function purgeDeleted(): void

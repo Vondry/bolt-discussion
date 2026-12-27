@@ -51,6 +51,56 @@ class ThreadTest extends TestCase
         self::assertNull($last['moreRepliesAfter'] ?? null);
     }
 
+    public function testRepliesAreLimitedForThePageAndNoneIsLost(): void
+    {
+        $app = new TestApp(self::UNSIGNED, databaseUrl: TestApp::databaseUrl());
+        $this->popularComments($app, 10, 25);
+
+        $page = $this->get($app, '/x');
+        $comments = $this->comments($page);
+        self::assertLessThanOrEqual(10 + 60, count($comments));
+
+        foreach (array_filter($comments, static fn (array $comment): bool => $comment['parentId'] === null) as $rootId => $root) {
+            self::assertSame(25, $root['replyCount'] ?? null);
+            $bodies = array_column(array_filter($comments, static fn (array $comment): bool => $comment['parentId'] === $rootId), 'body');
+            self::assertGreaterThanOrEqual(3, count($bodies));
+            $after = $root['moreRepliesAfter'] ?? null;
+            while (is_int($after)) {
+                $more = $this->get($app, sprintf('/x?replies_of=%d&after=%d', $rootId, $after));
+                $bodies = [...$bodies, ...array_column($this->comments($more), 'body')];
+                $after = $more['moreRepliesAfter'] ?? null;
+            }
+            self::assertSame(array_map(static fn (int $i): string => 'Reply ' . $i, range(1, 25)), $bodies);
+        }
+    }
+
+    public function testNumberOfQueriesDoesNotGrowWithPopularComments(): void
+    {
+        $count = [];
+        foreach ([2, 10] as $popular) {
+            $app = new TestApp(self::UNSIGNED);
+            $this->popularComments($app, $popular, 25);
+            $count[$popular] = count($app->queries->during(fn (): array => $this->get($app, '/x')));
+        }
+
+        self::assertSame($count[2], $count[10]);
+    }
+
+    public function testClientCannotAskForMoreThanThePageSizeOfTheSite(): void
+    {
+        $app = new TestApp(self::UNSIGNED + ['page_size' => 3]);
+        for ($i = 1; $i <= 5; ++$i) {
+            $app->comment('Root ' . $i);
+        }
+
+        $large = $this->get($app, '/x?per_page=100');
+        self::assertSame([5, 4, 3], array_keys($this->comments($large)));
+        self::assertTrue($large['hasMore'] ?? null);
+        self::assertSame(3, $large['nextBefore'] ?? null);
+        self::assertSame([5, 4], array_keys($this->comments($this->get($app, '/x?per_page=2'))));
+        self::assertSame([2, 1], array_keys($this->comments($this->get($app, '/x?per_page=100&before=3'))));
+    }
+
     public function testRepliesOfAnotherDiscussionAreNotServed(): void
     {
         $app = new TestApp(self::UNSIGNED);
@@ -216,6 +266,40 @@ class ThreadTest extends TestCase
         self::assertCount(3, $this->comments($this->get($app, '/x?changes=' . $cursor)));
     }
 
+    public function testModerationNeedsTheSameQueriesForAnyNumberOfReplies(): void
+    {
+        $count = [];
+        foreach ([1, 50] as $replies) {
+            $app = new TestApp(self::UNSIGNED, databaseUrl: TestApp::databaseUrl());
+            $this->popularComments($app, 1, $replies);
+            $manager = $app->get(DiscussionManager::class);
+            $root = $app->em->find(DiscussionComment::class, 1);
+            self::assertNotNull($root);
+
+            $count[$replies] = [
+                'spam' => count($app->queries->during(static fn () => $manager->setStatus($root, CommentStatus::Spam))),
+                'delete' => count($app->queries->during(static fn () => $manager->deleteComment($root))),
+            ];
+            self::assertSame([], $app->em->getConnection()->fetchFirstColumn('SELECT id FROM bolt_discussion_comment'));
+            self::assertSame([], $app->em->getConnection()->fetchFirstColumn('SELECT id FROM bolt_discussion_reaction'));
+        }
+
+        self::assertSame($count[1], $count[50]);
+    }
+
+    public function testDeletingAReplyKeepsTheRestOfTheThread(): void
+    {
+        $app = new TestApp(self::UNSIGNED);
+        $this->popularComments($app, 2, 2);
+        $reply = $app->em->find(DiscussionComment::class, 2);
+        self::assertNotNull($reply);
+
+        $app->get(DiscussionManager::class)->deleteComment($reply);
+
+        self::assertEquals([1, 3, 4, 5, 6], $app->em->getConnection()->fetchFirstColumn('SELECT id FROM bolt_discussion_comment ORDER BY id'));
+        self::assertEquals([1, 3, 4, 5, 6], $app->em->getConnection()->fetchFirstColumn('SELECT comment_id FROM bolt_discussion_reaction ORDER BY comment_id'));
+    }
+
     public function testOnlyConfiguredReactionsAreListedInTheConfiguredOrder(): void
     {
         $app = new TestApp(self::UNSIGNED + ['reactions' => ['🎉', '👍']]);
@@ -243,6 +327,25 @@ class ThreadTest extends TestCase
         self::assertNotSame('Comment cannot be empty.', $error('cs'));
         self::assertSame('Comment cannot be empty.', $error('de'), 'German is not a language of this site.');
         self::assertSame('Comment cannot be empty.', $error('../x'));
+    }
+
+    /**
+     * Root comments with replies ("Reply 1", "Reply 2", …) and one reaction to each comment.
+     */
+    private function popularComments(TestApp $app, int $roots, int $replies): void
+    {
+        for ($i = 0; $i < $roots; ++$i) {
+            $root = $app->comment('Popular');
+            $thread = [$root];
+            for ($j = 1; $j <= $replies; ++$j) {
+                $thread[] = $app->comment('Reply ' . $j, parent: $root);
+            }
+            $app->save(...array_map(
+                static fn (DiscussionComment $comment): DiscussionReaction => (new DiscussionReaction())->setComment($comment)->setEmoji('👍')->setVisitorToken('anon:x'),
+                $thread
+            ));
+        }
+        $app->em->clear();
     }
 
     /**

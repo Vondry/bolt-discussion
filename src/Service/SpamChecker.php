@@ -31,7 +31,7 @@ class SpamChecker
      */
     public function isHoneypotTripped(?string $honeypotValue): bool
     {
-        return is_string($honeypotValue) && mb_trim($honeypotValue) !== '';
+        return is_string($honeypotValue) && preg_match('/\S/u', $honeypotValue) !== 0;
     }
 
     /**
@@ -60,7 +60,7 @@ class SpamChecker
 
     /**
      * Counts an anonymous comment of this visitor. Returns null if it is within the limit, or
-     * the seconds to wait.
+     * the seconds to wait. Visitors without a key share one limit.
      *
      * @phpstan-impure
      */
@@ -90,12 +90,16 @@ class SpamChecker
 
     private function retryAfter(string $name, string $policy, int $limit, int $seconds, ?string $visitorKey): ?int
     {
-        if ($limit <= 0 || $seconds <= 0 || $visitorKey === null) {
+        if ($limit <= 0 || $seconds <= 0) {
             return null;
         }
 
-        // Counted under a lock and before anything is stored, so parallel requests can't all
-        // pass. Built here because the limits come from the extension's own configuration.
+        if ($visitorKey === null) {
+            $this->logger->warning('bolt-discussion: the server gives no IP address of the visitor, so all visitors share one limit. Configure `framework.trusted_proxies`.');
+            $visitorKey = 'unknown';
+        }
+
+        // Built here because the limits come from the extension's own configuration.
         $limiter = (new RateLimiterFactory(
             [
                 'id' => 'bolt_discussion_' . $name,
@@ -103,11 +107,21 @@ class SpamChecker
                 'limit' => $limit,
                 'interval' => $seconds . ' seconds',
             ],
-            new CacheStorage($this->cache),
-            new LockFactory(new FlockStore($this->cacheDir . '/bolt-discussion'))
+            new CacheStorage($this->cache)
         ))->create($visitorKey);
 
-        $result = $limiter->consume();
+        // Counted under a lock and before anything is stored, so parallel requests can't all
+        // pass. The store never deletes its files, so visitors share 256 of them: a file for each
+        // would keep the hash of their address.
+        $lock = (new LockFactory(new FlockStore($this->cacheDir . '/bolt-discussion')))
+            ->createLock('limit-' . mb_substr(hash('xxh128', $visitorKey), 0, 2));
+        $lock->acquire(true);
+        try {
+            $result = $limiter->consume();
+        } finally {
+            $lock->release();
+        }
+
         if ($result->isAccepted()) {
             return null;
         }

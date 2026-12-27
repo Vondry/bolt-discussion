@@ -13,7 +13,7 @@
     {% endif %}
 {% endmacro %}
 
-{# `return`: where to go afterwards, 'pending' or '' for the discussion. #}
+{# `return`: where to go afterwards, 'pending', 'replies' (of the same comment) or '' for the discussion. #}
 {% macro actions(comment, reference, return = '') %}
     {% set d_domain = 'bolt_discussion' %}
     {% if comment.status.value != 'deleted' %}
@@ -46,7 +46,8 @@
     {% endif %}
 {% endmacro %}
 
-{% macro comment_card(comment, reactions, reference, isReply, isOrphan, return = '') %}
+{# `accounts`: user names by user id; the name of the comment can be a different one. #}
+{% macro comment_card(comment, reactions, reference, isReply, isOrphan, return = '', accounts = {}) %}
     {% import _self as admin %}
     {% set d_domain = 'bolt_discussion' %}
 
@@ -57,7 +58,7 @@
                 <div class="min-w-0">
                     <div class="d-flex flex-wrap align-items-center" style="gap: .35rem;">
                         <strong class="{{ isReply ? '' : 'h5 mb-0' }}">{{ comment.authorName }}</strong>
-                        {% if comment.author %}<span class="bd-badge bd-badge--info">{{ 'user'|trans({}, d_domain) }}</span>{% endif %}
+                        {% if comment.author %}<span class="bd-badge bd-badge--info">{{ 'user'|trans({}, d_domain) }}{% if accounts[comment.author.id] is defined %}: {{ accounts[comment.author.id] }}{% endif %}</span>{% endif %}
                         {% if isReply %}<span class="bd-badge bd-badge--light">{{ 'reply'|trans({}, d_domain) }}</span>{% endif %}
                         {% if isOrphan %}<span class="bd-badge bd-badge--secondary">{{ 'reply'|trans({}, d_domain) }}</span>{% endif %}
                         <span class="bd-badge bd-badge--{{ comment.status.value == 'published' ? 'success' : (comment.status.value == 'pending' ? 'warning' : 'secondary') }}">

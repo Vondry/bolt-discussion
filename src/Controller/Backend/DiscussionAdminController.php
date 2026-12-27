@@ -33,6 +33,8 @@ class DiscussionAdminController extends AbstractController implements BackendZon
     private const DISCUSSIONS_PER_PAGE = 50;
     private const THREADS_PER_PAGE = 25;
     private const PENDING_PER_PAGE = 50;
+    private const REPLIES_PER_THREAD = 20;
+    private const REPLIES_PER_PAGE = 50;
 
     public function __construct(
         private readonly DiscussionManager $manager,
@@ -63,13 +65,46 @@ class DiscussionAdminController extends AbstractController implements BackendZon
     #[Route('/pending', name: 'bolt_discussion_admin_pending', methods: ['GET'])]
     public function pending(Request $request): Response
     {
+        $comments = $this->page(
+            $request,
+            self::PENDING_PER_PAGE,
+            $this->comments->countPending(...),
+            $this->comments->findPending(...)
+        );
+
         return $this->render('@bolt-discussion/backend/pending.html.twig', [
-            'comments' => $this->page(
-                $request,
-                self::PENDING_PER_PAGE,
-                $this->comments->countPending(...),
-                $this->comments->findPending(...)
-            ),
+            'comments' => $comments,
+            'accounts' => $this->accounts([...$comments->getCurrentPageResults()]),
+        ]);
+    }
+
+    /**
+     * All replies of one comment, the newest first. The thread shows only the latest ones.
+     */
+    #[Route('/comment/{id}/replies', name: 'bolt_discussion_admin_replies', methods: ['GET'], requirements: ['id' => '\d+'])]
+    public function replies(DiscussionComment $comment, Request $request): Response
+    {
+        if ($comment->getStatus() === CommentStatus::Deleted) {
+            throw $this->createNotFoundException();
+        }
+
+        $id = (int) $comment->getId();
+        $replies = $this->page(
+            $request,
+            self::REPLIES_PER_PAGE,
+            fn (): int => $this->comments->countRepliesForAdmin([$id])[$id] ?? 0,
+            fn (int $offset, int $length): array => $this->comments->findRepliesPageForAdmin($id, $offset, $length)
+        );
+        /** @var list<DiscussionComment> $comments */
+        $comments = [$comment, ...$replies->getCurrentPageResults()];
+
+        return $this->render('@bolt-discussion/backend/replies.html.twig', [
+            'reference' => $comment->getReference(),
+            'comment' => $comment,
+            'replies' => $replies,
+            'replyLabel' => $this->countLabel->replies($replies->getNbResults()),
+            'accounts' => $this->accounts($comments),
+            'reactions' => $this->reactions->summaryFor($this->ids($comments), ''),
         ]);
     }
 
@@ -84,13 +119,15 @@ class DiscussionAdminController extends AbstractController implements BackendZon
         );
         /** @var list<DiscussionComment> $comments */
         $comments = [...$roots->getCurrentPageResults()];
-        $comments = [...$comments, ...$this->comments->findRepliesForAdmin($this->ids($comments))];
+        $rootIds = $this->ids($comments);
+        $comments = [...$comments, ...$this->comments->findRepliesForAdmin($rootIds, self::REPLIES_PER_THREAD)];
 
         return $this->render('@bolt-discussion/backend/thread.html.twig', [
             'reference' => $reference,
             'comments' => $comments,
             'commentCountLabel' => $this->countLabel->comments($this->comments->countForAdmin($reference)),
-            'threads' => $this->buildThreads($comments),
+            'threads' => $this->buildThreads($comments, $this->comments->countRepliesForAdmin($rootIds)),
+            'accounts' => $this->accounts($comments),
             'pages' => $roots,
             'reactions' => $this->reactions->summaryFor($this->ids($comments), ''),
         ]);
@@ -124,10 +161,30 @@ class DiscussionAdminController extends AbstractController implements BackendZon
     }
 
     /**
-     * @param DiscussionComment[] $comments newest-first, as returned by the admin repository
-     * @return list<array{comment: DiscussionComment, replies: list<DiscussionComment>, replyLabel: string, orphan: bool}>
+     * The user names of the accounts that wrote the comments.
+     *
+     * @param DiscussionComment[] $comments
+     * @return array<int, string> by user id
      */
-    private function buildThreads(array $comments): array
+    private function accounts(array $comments): array
+    {
+        $ids = [];
+        foreach ($comments as $comment) {
+            $id = (int) $comment->getAuthor()?->getId();
+            if ($id > 0) {
+                $ids[$id] = $id;
+            }
+        }
+
+        return array_map(static fn (array $author): string => $author['username'], $this->comments->findAuthors(array_values($ids)));
+    }
+
+    /**
+     * @param DiscussionComment[] $comments newest-first, as returned by the admin repository
+     * @param array<int, int> $replyCounts all replies by root id, also those that are not among $comments
+     * @return list<array{comment: DiscussionComment, replies: list<DiscussionComment>, replyLabel: string, hasMore: bool, orphan: bool}>
+     */
+    private function buildThreads(array $comments, array $replyCounts): array
     {
         /** @var array<int, DiscussionComment> $roots root comments keyed by id, in encounter order */
         $roots = [];
@@ -163,7 +220,8 @@ class DiscussionAdminController extends AbstractController implements BackendZon
             $threads[] = [
                 'comment' => $root,
                 'replies' => $replies,
-                'replyLabel' => $this->countLabel->replies(count($replies)),
+                'replyLabel' => $this->countLabel->replies($replyCounts[$rootId] ?? count($replies)),
+                'hasMore' => ($replyCounts[$rootId] ?? 0) > count($replies),
                 'orphan' => false,
             ];
         }
@@ -173,6 +231,7 @@ class DiscussionAdminController extends AbstractController implements BackendZon
                 'comment' => $orphan,
                 'replies' => [],
                 'replyLabel' => $this->countLabel->replies(0),
+                'hasMore' => false,
                 'orphan' => true,
             ];
         }
@@ -213,6 +272,10 @@ class DiscussionAdminController extends AbstractController implements BackendZon
     {
         if ($request->request->get('return') === 'pending') {
             return $this->redirectToRoute('bolt_discussion_admin_pending');
+        }
+        $parent = $comment->getParent();
+        if ($parent !== null && $request->request->get('return') === 'replies') {
+            return $this->redirectToRoute('bolt_discussion_admin_replies', ['id' => $parent->getId()]);
         }
 
         // The posted reference is only a convenience for returning to the right

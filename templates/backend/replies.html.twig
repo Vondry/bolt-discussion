@@ -1,0 +1,27 @@
+{% extends '@bolt/_base/layout.html.twig' %}
+{% import '@bolt/_macro/_macro.html.twig' as macro %}
+{% set d_domain = 'bolt_discussion' %}
+
+{% block stylesheets %}
+    {{ parent() }}
+    {% include '@bolt-discussion/backend/_badges.html.twig' %}
+{% endblock %}
+
+{% block title %}
+    {{ macro.icon('comments') }} {{ 'Discussion'|trans({}, d_domain) }}: {{ reference }}
+{% endblock title %}
+
+{% block main %}
+    {% import '@bolt-discussion/backend/_comment.html.twig' as admin %}
+
+    <p><a href="{{ path('bolt_discussion_admin_thread', { reference: reference }) }}">&larr; {{ 'Discussion'|trans({}, d_domain) }}: {{ reference }}</a></p>
+    <h1>{{ macro.icon('comments') }} {{ replyLabel }}</h1>
+
+    {{ admin.comment_card(comment, reactions, reference, false, comment.isReply, '', accounts) }}
+
+    {% for reply in replies %}
+        {{ admin.comment_card(reply, reactions, reference, true, false, 'replies', accounts) }}
+    {% endfor %}
+
+    {{ pager(replies, template = '@bolt/helpers/_pager_bootstrap.html.twig', class = 'justify-content-center') }}
+{% endblock main %}

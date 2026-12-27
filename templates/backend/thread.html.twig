@@ -26,15 +26,18 @@
 
         {% for thread in threads %}
             <section class="mb-4">
-                {{ admin.comment_card(thread.comment, reactions, reference, false, thread.orphan) }}
+                {{ admin.comment_card(thread.comment, reactions, reference, false, thread.orphan, '', accounts) }}
 
                 {% if thread.replies is not empty %}
                     <div class="ml-4 pl-4 py-2" style="border-left: 3px solid #dfe4ea; background: linear-gradient(90deg, rgba(47,128,237,.06), rgba(47,128,237,0));">
                         <div class="small text-muted mb-2 text-uppercase font-weight-bold">
                             {{ thread.replyLabel }}
                         </div>
+                        {% if thread.hasMore %}
+                            <p><a href="{{ path('bolt_discussion_admin_replies', { id: thread.comment.id }) }}">{{ 'Show more replies'|trans({}, d_domain) }}</a></p>
+                        {% endif %}
                         {% for reply in thread.replies %}
-                            {{ admin.comment_card(reply, reactions, reference, true, false) }}
+                            {{ admin.comment_card(reply, reactions, reference, true, false, '', accounts) }}
                         {% endfor %}
                     </div>
                 {% endif %}

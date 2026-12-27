@@ -24,6 +24,7 @@ use PHPUnit\Framework\MockObject\Stub;
 use PHPUnit\Framework\TestCase;
 use ReflectionProperty;
 use Symfony\Component\HttpFoundation\Request;
+use Symfony\Component\Security\Core\Role\RoleHierarchy;
 
 /**
  * Covers the core user-facing rules: validation, one-level threading,
@@ -76,6 +77,7 @@ class DiscussionManagerTest extends TestCase
             $this->visitor,
             $this->thumbnails,
             'test-ip-hash-key',
+            new RoleHierarchy([]),
         );
     }
 
@@ -97,7 +99,7 @@ class DiscussionManagerTest extends TestCase
         $this->visitor->method('getUser')->willReturn(null);
         $this->config = self::createStub(DiscussionConfig::class);
 
-        $manager = new DiscussionManager($this->em, $this->comments, $this->reactions, $this->config, $this->spamChecker, $this->visitor, $this->thumbnails, 'test-ip-hash-key');
+        $manager = new DiscussionManager($this->em, $this->comments, $this->reactions, $this->config, $this->spamChecker, $this->visitor, $this->thumbnails, 'test-ip-hash-key', new RoleHierarchy([]));
         $this->config->method('maxLength')->willReturn(5);
 
         $this->expectException(ValidationException::class);
@@ -206,7 +208,7 @@ class DiscussionManagerTest extends TestCase
         $config->method('maxLength')->willReturn(2000);
         $config->method('requireName')->willReturn(false);
         $config->method('isQueueModeration')->willReturn(false);
-        $manager = new DiscussionManager($this->em, $this->comments, $this->reactions, $config, $this->spamChecker, $this->visitor, $this->thumbnails, 'test-ip-hash-key');
+        $manager = new DiscussionManager($this->em, $this->comments, $this->reactions, $config, $this->spamChecker, $this->visitor, $this->thumbnails, 'test-ip-hash-key', new RoleHierarchy([]));
 
         $this->visitor->method('getUser')->willReturn(null);
         $this->spamChecker->method('isHoneypotTripped')->willReturn(false);
@@ -246,7 +248,7 @@ class DiscussionManagerTest extends TestCase
         $config->method('maxLength')->willReturn(2000);
         $config->method('requireName')->willReturn(true);
         $config->method('isQueueModeration')->willReturn(true);
-        $manager = new DiscussionManager($this->em, $this->comments, $this->reactions, $config, $this->spamChecker, $this->visitor, $this->thumbnails, 'test-ip-hash-key');
+        $manager = new DiscussionManager($this->em, $this->comments, $this->reactions, $config, $this->spamChecker, $this->visitor, $this->thumbnails, 'test-ip-hash-key', new RoleHierarchy([]));
 
         $this->visitor->method('getUser')->willReturn(null);
         $this->spamChecker->method('isHoneypotTripped')->willReturn(false);
@@ -263,11 +265,14 @@ class DiscussionManagerTest extends TestCase
         $config = self::createStub(DiscussionConfig::class);
         $config->method('maxLength')->willReturn(2000);
         $config->method('isQueueModeration')->willReturn(true);
-        $manager = new DiscussionManager($this->em, $this->comments, $this->reactions, $config, $this->spamChecker, $this->visitor, $this->thumbnails, 'test-ip-hash-key');
+        $manager = new DiscussionManager($this->em, $this->comments, $this->reactions, $config, $this->spamChecker, $this->visitor, $this->thumbnails, 'test-ip-hash-key', new RoleHierarchy([]));
 
         $user = self::createStub(User::class);
         $user->method('getId')->willReturn(7);
         $user->method('getDisplayName')->willReturn('Admin');
+        $this->comments->method('findAuthors')->willReturn([
+            7 => ['username' => 'admin', 'avatar' => '', 'roles' => ['ROLE_EDITOR']],
+        ]);
         $this->visitor->method('getUser')->willReturn($user);
         $this->spamChecker->method('isHoneypotTripped')->willReturn(false);
         $this->spamChecker->method('matchesSpamRegex')->willReturn(false);
@@ -399,7 +404,7 @@ class DiscussionManagerTest extends TestCase
         $config->method('maxLength')->willReturn(2000);
         $config->method('requireName')->willReturn(true);
         $config->method('repliesEnabled')->willReturn(false);
-        $manager = new DiscussionManager($this->em, $this->comments, $this->reactions, $config, $this->spamChecker, $this->visitor, $this->thumbnails, 'test-ip-hash-key');
+        $manager = new DiscussionManager($this->em, $this->comments, $this->reactions, $config, $this->spamChecker, $this->visitor, $this->thumbnails, 'test-ip-hash-key', new RoleHierarchy([]));
 
         $comments->expects(self::never())->method('find')->with($root);
 
@@ -543,7 +548,7 @@ class DiscussionManagerTest extends TestCase
     {
         $config = self::createStub(DiscussionConfig::class);
         $config->method('reactionsEnabled')->willReturn(false);
-        $manager = new DiscussionManager($this->em, $this->comments, $this->reactions, $config, $this->spamChecker, $this->visitor, $this->thumbnails, 'test-ip-hash-key');
+        $manager = new DiscussionManager($this->em, $this->comments, $this->reactions, $config, $this->spamChecker, $this->visitor, $this->thumbnails, 'test-ip-hash-key', new RoleHierarchy([]));
 
         $this->expectException(ValidationException::class);
         $this->expectExceptionMessage('Reactions are disabled.');
@@ -768,7 +773,9 @@ class DiscussionManagerTest extends TestCase
         $user = self::createStub(User::class);
         $user->method('getId')->willReturn(7);
         $user->method('getDisplayName')->willReturn('Admin');
-        $comments->expects(self::atLeastOnce())->method('findAvatars')->with([7])->willReturn([7 => 'avatars/user-7.jpg']);
+        $comments->expects(self::atLeastOnce())->method('findAuthors')->with([7])->willReturn([
+            7 => ['username' => 'admin', 'avatar' => 'avatars/user-7.jpg', 'roles' => []],
+        ]);
 
         $this->visitor->method('getUser')->willReturn($user);
         $this->spamChecker->method('isHoneypotTripped')->willReturn(false);

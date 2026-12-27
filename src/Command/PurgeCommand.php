@@ -31,10 +31,10 @@ class PurgeCommand extends Command
 
     protected function execute(InputInterface $input, OutputInterface $output): int
     {
+        $hashes = $this->comments->clearIpHashes() + $this->reactions->clearIpHashes();
         // Not left to the foreign keys: SQLite only cascades when they are switched on.
         $this->reactions->purgeDeleted();
         $comments = $this->comments->purgeDeleted();
-        $hashes = $this->comments->clearIpHashes() + $this->reactions->clearIpHashes();
 
         (new SymfonyStyle($input, $output))->success(sprintf(
             'Deleted comments removed: %d. IP hashes removed: %d.',

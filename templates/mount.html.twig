@@ -137,6 +137,7 @@
      data-max-length="{{ maxLength }}"
      data-closed="{{ closed ? '1' : '0' }}"
      data-can-moderate="{{ canModerate ? '1' : '0' }}"
+     data-logged-in="{{ isLoggedIn ? '1' : '0' }}"
      data-locale="{{ locale }}"
      data-i18n="{{ labels|json_encode }}">
     {% if title %}<h2 class="bolt-discussion__title">{{ title }}</h2>{% endif %}
@@ -146,7 +147,7 @@
     {% else %}
         <form class="bolt-discussion__form" data-bd-composer>
             <div class="bolt-discussion__form-fields">
-                {% if not canModerate %}
+                {% if not isLoggedIn and not canModerate %}
                     <input class="bolt-discussion__input"
                            type="text"
                            placeholder="{{ labels.name }}"

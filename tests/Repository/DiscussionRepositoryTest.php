@@ -98,7 +98,7 @@ class DiscussionRepositoryTest extends TestCase
 
         self::assertSame([(int) $rootNew->getId() => 1], $this->comments->countReplies([(int) $rootNew->getId(), (int) $rootOld->getId()]));
         self::assertSame([], $this->comments->countReplies([]));
-        self::assertSame([], $this->comments->findAvatars([]));
+        self::assertSame([], $this->comments->findAuthors([]));
         self::assertSame([$reply->getId()], $this->ids($this->comments->findReplies($rootNew)));
         self::assertSame(3, $this->comments->countPublished('demo'));
 
