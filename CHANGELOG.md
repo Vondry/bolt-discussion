@@ -6,6 +6,22 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [2.3.1] - 2027-01-01
+
+### Changed
+
+- On Symfony 7, `symfony/lock` `^7.4.28` is required. Symfony 6.4 requirements are unchanged.
+
+### Development
+
+- Added a 3-day release age cooldown for npm (`.npmrc`: `min-release-age=3`) and Dependabot
+  (`cooldown.default-days: 3`) to reduce supply-chain risk.
+- Temporarily ignored the two `api-platform/core` advisories (`PKSA-y368-ctxy-f5hd`,
+  `PKSA-18x2-3py2-6t3d`) already fixed in 4.3.24 (`api-platform/core#9107`) while their metadata
+  still lists `<4.4.13`.
+- Development dependencies updated: Bolt Core 6.1.11, PHPUnit 12.5.52, ECS 13.4.2, Rector 2.9.8 and
+  `webpack` 5.114.5.
+
 ## [2.3.0] - 2026-12-27
 
 ### Upgrade notes
