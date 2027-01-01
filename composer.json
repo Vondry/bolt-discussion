@@ -66,6 +66,20 @@
             "drupol/composer-packages": false,
             "phpstan/extension-installer": true,
             "symfony/runtime": true
+        },
+        "policy": {
+            "advisories": {
+                "ignore-id": {
+                    "PKSA-y368-ctxy-f5hd": {
+                        "on-audit": false,
+                        "reason": "Fixed in api-platform/core 4.3.24 (api-platform/core#9107), but the advisory still lists <4.4.13. Development only via bolt/core (^4.0 <4.4). Remove once the advisory marks 4.3.24 as patched."
+                    },
+                    "PKSA-18x2-3py2-6t3d": {
+                        "on-audit": false,
+                        "reason": "Fixed in api-platform/core 4.3.24 (api-platform/core#9107), but the advisory still lists <4.4.13. Development only via bolt/core (^4.0 <4.4). Remove once the advisory marks 4.3.24 as patched."
+                    }
+                }
+            }
         }
     },
 
