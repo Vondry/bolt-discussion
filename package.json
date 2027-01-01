@@ -20,7 +20,7 @@
     "sass": "^2.3.0",
     "sass-loader": "^17.2.0",
     "webpack": "^5.114.5",
-    "webpack-cli": "^7.3.4"
+    "webpack-cli": "^8.0.0"
   },
   "browserslist": [
     "supports es6-module"
